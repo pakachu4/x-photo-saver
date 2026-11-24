@@ -5,7 +5,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const {randomUUID} = require('node:crypto');
-const {setTimeout: sleep} = require('node:timers/promises');
+const {setTimeout: sleep, setImmediate: yieldTurn} = require('node:timers/promises');
 const {startPublicManager} = require('./public-manager.cjs');
 const {openQueueStore} = require('./queue-store.cjs');
 
@@ -48,10 +48,11 @@ async function fixture(blocked, beforeSave = async () => {}) {
         manager.receive({command, requestId: id, ...fields});
       });
     },
-    async wait(state) {
-      for (let tries = 0; tries < 200; tries++) {
+    async wait(state, waitNext = () => sleep(10)) {
+      const deadline = performance.now() + 2000;
+      while (performance.now() < deadline) {
         if (rows[0]?.state === state) return rows[0];
-        await sleep(10);
+        await waitNext();
       }
       assert.fail('Queue did not reach ' + state + ': ' + JSON.stringify(rows));
     },
@@ -169,3 +170,66 @@ test('a transfer failure during a competing cancellation cannot put the canceled
     await queue.cleanup();
   }
 });
+
+for (const failSave of [false, true]) {
+  test('an expired retry cannot restart a job while cancellation storage ' + (failSave ? 'fails' : 'is delayed'), async t => {
+    t.mock.timers.enable({apis: ['setTimeout']});
+    let releaseSave;
+    let writing;
+    const gate = new Promise(resolve => { releaseSave = resolve; });
+    const writeStarted = new Promise(resolve => { writing = resolve; });
+    const queue = await fixture(failSave ? 'canceling' : null, async records => {
+      if (records.some(record => record.state === 'canceling')) {
+        writing();
+        await gate;
+      }
+    });
+    const output = path.join(path.dirname(queue.root), 'output');
+    let runs = 0;
+    const run = async (_job, {destination, workspace}) => {
+      if (++runs === 1) {
+        await fs.mkdir(workspace, {recursive: true});
+        await fs.writeFile(path.join(workspace, 'asset.part'), 'partial');
+        throw Object.assign(new Error('http_503'), {retryable: true});
+      }
+      await fs.writeFile(path.join(destination, 'unexpected.mp4'), 'retry ran after cancel');
+      return {name: 'unexpected.mp4'};
+    };
+    try {
+      await fs.mkdir(output);
+      queue.connect(run);
+      assert.equal((await queue.command('add', add)).error, undefined);
+      const retry = await queue.wait('retry-wait', yieldTurn);
+      const afterRetry = queue.events.length;
+      const cancel = queue.command('cancel', {id: retry.id});
+      await writeStarted;
+      // Advance beyond the original 1-second timer while the disk write is blocked.
+      t.mock.timers.tick(1100);
+      await yieldTurn();
+      releaseSave();
+      assert.equal((await cancel).error, failSave ? 'queue_checkpoint_failed' : undefined);
+      const expected = failSave ? 'paused' : 'canceled';
+      await queue.wait(expected, yieldTurn);
+      t.mock.timers.tick(60000);
+      await yieldTurn();
+      assert(!queue.events.slice(afterRetry).some(event =>
+        event.jobs?.some(job => ['queued', 'running', 'retry-wait', 'done'].includes(job.state))));
+      assert.equal(runs, 1);
+      assert.deepEqual(await fs.readdir(output), []);
+      const workspace = path.join(queue.root, retry.id);
+      if (failSave) assert.equal(await fs.readFile(path.join(workspace, 'asset.part'), 'utf8'), 'partial');
+      else await assert.rejects(fs.stat(workspace), /ENOENT/);
+      await queue.close();
+      queue.connect(run);
+      assert.equal((await queue.command('state')).error, undefined);
+      assert.equal((await queue.wait(expected, yieldTurn)).id, retry.id);
+      t.mock.timers.tick(60000);
+      await yieldTurn();
+      assert.equal(runs, 1);
+      assert.deepEqual(await fs.readdir(output), []);
+    } finally {
+      releaseSave();
+      await queue.cleanup();
+    }
+  });
+}

@@ -109,6 +109,11 @@ function startPublicManager({respond, chooseDestination, run = downloadPublic, p
     }
   }
 
+  function invalidateRetry(job) {
+    clearTimeout(job.timer);
+    job.timer = undefined;
+  }
+
   function commitTerminal(job, outcome) {
     if (job.checkpoint) return job.checkpoint;
     job.checkpoint = writeTerminal(job, outcome).finally(() => { job.checkpoint = undefined; });
@@ -183,10 +188,13 @@ function startPublicManager({respond, chooseDestination, run = downloadPublic, p
       }
       else if (retryable(error) && job.attempts < 3) {
         job.state = 'retry-wait';
-        job.timer = setTimeout(() => {
+        const timer = setTimeout(() => {
+          if (closing || job.state !== 'retry-wait' || job.timer !== timer) return;
+          job.timer = undefined;
           job.state = 'queued';
           pump();
         }, 1000 * 2 ** (job.attempts - 1));
+        job.timer = timer;
       } else {
         const code = error?.code || error?.message;
         outcome = {state: 'failed',
@@ -262,7 +270,7 @@ function startPublicManager({respond, chooseDestination, run = downloadPublic, p
       const job = jobs.find(item => item.id === message.id);
       if (!job) throw new Error('job_not_found');
       if (command === 'pause' && ['queued', 'running', 'retry-wait'].includes(job.state)) {
-        clearTimeout(job.timer);
+        invalidateRetry(job);
         if (job.state === 'running') {
           job.pauseRequested = true;
           job.state = 'pausing';
@@ -281,6 +289,7 @@ function startPublicManager({respond, chooseDestination, run = downloadPublic, p
       } else if (command === 'cancel' && ['queued', 'running', 'paused', 'pausing', 'retry-wait'].includes(job.state)) {
         const previous = job.state;
         const running = previous === 'running' || previous === 'pausing';
+        invalidateRetry(job);
         job.state = 'canceling';
         const checkpoint = persist(job, {state: 'canceling', cancelIntent: true}, () => {
           job.cancelIntent = true;
@@ -296,7 +305,6 @@ function startPublicManager({respond, chooseDestination, run = downloadPublic, p
         } finally {
           job.cancelCheckpoint = undefined;
         }
-        clearTimeout(job.timer);
         if (running) {
           job.controller.abort();
         } else {
@@ -328,7 +336,7 @@ function startPublicManager({respond, chooseDestination, run = downloadPublic, p
       await ready.catch(() => {});
       await commands.catch(() => {});
       for (const job of jobs) {
-        clearTimeout(job.timer);
+        invalidateRetry(job);
         job.controller?.abort();
       }
       await Promise.allSettled(active);
