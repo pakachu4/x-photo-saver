@@ -9,6 +9,7 @@ const {promisify} = require('node:util');
 const path = require('node:path');
 const {parseHlsPlaylist} = require('./hls-diagnostics.js');
 const {publicMediaUrl, requestPublic} = require('./public-transport.cjs');
+const {replaceJson} = require('./queue-store.cjs');
 
 const execute = promisify(execFile);
 const playlistLimit = 2 * 1024 * 1024;
@@ -168,30 +169,87 @@ async function verifyMp4(file, expected, signal) {
   }
   await execute(ffmpeg, ['-hide_banner', '-nostdin', '-v', 'error', '-xerror', '-protocol_whitelist',
     'file', '-i', file, '-f', 'null', '-'], options);
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(file, {signal})) hash.update(chunk);
   return {duration, width: video.width, height: video.height, video: video.codec_name,
-    audio: audio?.codec_name || null, sha256: hash.digest('hex')};
+    audio: audio?.codec_name || null, sha256: await fileDigest(file, signal)};
 }
 
-async function publish(file, destination, name) {
-  for (let duplicate = 0; duplicate < 1000; duplicate++) {
-    const target = path.join(destination, name + (duplicate ? ' (' + duplicate + ')' : '') + '.mp4');
+async function fileDigest(file, signal) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file, {signal})) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+async function publishAcrossVolumes(file, target, signal, receiptFile) {
+  if (!receiptFile || process.platform !== 'win32') {
+    await fs.copyFile(file, target, constants.COPYFILE_EXCL);
+    return;
+  }
+  const workspace = path.dirname(receiptFile);
+  const staged = path.join(path.dirname(target), '.xps-' + path.basename(workspace) + '.part');
+  try {
+    // The staging file is on the destination volume. File.Move on Windows
+    // moves it into place atomically and refuses an existing destination.
+    await fs.copyFile(file, staged);
+    signal.throwIfAborted();
+    const powershell = path.join(process.env.SystemRoot || 'C:\\Windows',
+      'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     try {
+      await execute(powershell, ['-NoProfile', '-NonInteractive', '-Command',
+        '$ErrorActionPreference = "Stop"; [IO.File]::Move($env:XPS_PUBLISH_STAGE, $env:XPS_PUBLISH_TARGET)'],
+      {windowsHide: true, timeout: 15000, env: {...process.env, XPS_PUBLISH_STAGE: staged, XPS_PUBLISH_TARGET: target}});
+    } catch (error) {
+      if (await fs.stat(target).catch(() => null)) throw Object.assign(new Error('output_exists'), {code: 'EEXIST'});
+      throw error;
+    }
+  } finally {
+    await fs.rm(staged, {force: true});
+  }
+}
+
+async function publish(file, destination, name, integrity, signal, receiptFile) {
+  if (receiptFile) {
+    const text = await fs.readFile(receiptFile, 'utf8').catch(error => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (text) {
+      const saved = JSON.parse(text);
+      if (typeof saved.name !== 'string' || !/^영상_[^<>:"/\\|?*\x00-\x1f]+\.mp4$/i.test(saved.name) ||
+          saved.sha256 !== integrity.sha256) throw new Error('publish_receipt_mismatch');
+      const existing = await fileDigest(path.join(destination, saved.name), signal).catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (existing === integrity.sha256) return saved.name;
+    }
+  }
+  for (let duplicate = 0; duplicate < 1000; duplicate++) {
+    const filename = name + (duplicate ? ' (' + duplicate + ')' : '') + '.mp4';
+    const target = path.join(destination, filename);
+    try {
+      signal.throwIfAborted();
+      if (receiptFile) await replaceJson(receiptFile, {name: filename, sha256: integrity.sha256});
       try { await fs.link(file, target); }
       catch (error) {
         if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV'].includes(error.code)) throw error;
-        await fs.copyFile(file, target, constants.COPYFILE_EXCL);
+        await publishAcrossVolumes(file, target, signal, receiptFile);
       }
-      return path.basename(target);
+      return filename;
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
+      if (receiptFile) {
+        const existing = await fileDigest(target, signal).catch(failure => {
+          if (failure.code === 'ENOENT') return null;
+          throw failure;
+        });
+        if (existing === integrity.sha256) return filename;
+      }
     }
   }
   throw new Error('output_exists');
 }
 
-async function downloadPublic(job, {workspace, destination, signal, report, request = requestPublic}) {
+async function downloadPublic(job, {workspace, destination, signal, report, request = requestPublic, durable = false}) {
   const url = publicMediaUrl(job.url);
   await fs.mkdir(workspace, {recursive: true});
   let expected = {};
@@ -210,7 +268,7 @@ async function downloadPublic(job, {workspace, destination, signal, report, requ
     const fingerprint = path.join(workspace, 'source.sha256');
     const previous = await fs.readFile(fingerprint, 'utf8').catch(() => '');
     if (previous && previous !== sourceDigest) throw new Error('source_changed');
-    await fs.writeFile(fingerprint, sourceDigest);
+    if (!previous) await fs.writeFile(fingerprint, sourceDigest, {flag: 'wx'});
     let complete = 0;
     const remaining = assets.entries();
     const stopSegments = new AbortController();
@@ -253,7 +311,8 @@ async function downloadPublic(job, {workspace, destination, signal, report, requ
   const integrity = await verifyMp4(output, expected, signal);
   signal.throwIfAborted();
   const name = job.name.replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ').trim().slice(0, 80);
-  return {name: await publish(output, destination, '영상_' + (name || '다운로드')), ...integrity};
+  const receipt = durable ? path.join(workspace, 'publish.json') : null;
+  return {name: await publish(output, destination, '영상_' + (name || '다운로드'), integrity, signal, receipt), ...integrity};
 }
 
 module.exports = {downloadPublic, probeMedia, retryable};

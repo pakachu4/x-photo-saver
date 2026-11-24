@@ -2,6 +2,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const {randomUUID} = require('node:crypto');
 const {setTimeout: sleep} = require('node:timers/promises');
 const {startPublicManager} = require('./public-manager.cjs');
 const {publicMediaUrl} = require('./public-transport.cjs');
@@ -87,4 +90,71 @@ test('queue pauses, preserves workspace, resumes, retries and cancels with a job
     await manager.close();
   }
   for (const workspace of workspaces.values()) await assert.rejects(fs.stat(workspace), /ENOENT/);
+});
+
+test('a restarted profile restores a paused job, reuses its workspace and records completion', async () => {
+  const storageRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'xps-recovery-test-'));
+  const profileId = randomUUID();
+  const destination = path.join(storageRoot, 'output');
+  const url = 'https://media.example.com/recovery.mp4';
+  let manager;
+  let requestId = 0;
+  let current;
+  let ready;
+  let restoredId;
+  const responses = new Map();
+  let firstWorkspace;
+  function connect(run) {
+    current = [];
+    return startPublicManager({profileId, storageRoot, chooseDestination: async () => destination, run,
+      respond(event) {
+        if (event.type === 'queue') current = event.jobs;
+        if (event.type === 'reply') responses.get(event.requestId)?.(event);
+      }});
+  }
+  const command = (command, extra = {}) => new Promise(resolve => {
+    const id = ++requestId;
+    responses.set(id, result => { responses.delete(id); resolve(result); });
+    manager.receive({command, requestId: id, ...extra});
+  });
+  try {
+    const transferring = new Promise(resolve => { ready = resolve; });
+    manager = connect(async (_job, context) => {
+      firstWorkspace = context.workspace;
+      await fs.mkdir(firstWorkspace, {recursive: true});
+      await fs.writeFile(path.join(firstWorkspace, 'asset.part'), 'checkpoint data');
+      ready();
+      await sleep(10000, null, {signal: context.signal});
+      assert.fail('expected host shutdown');
+    });
+    assert.equal((await command('add', {authorized: true, name: 'recovery', url})).error, undefined);
+    await transferring;
+    restoredId = current[0].id;
+    await manager.close();
+    manager = connect(async (job, context) => {
+      assert.equal(job.id, restoredId);
+      assert.equal(job.url, url);
+      assert.equal(context.workspace, firstWorkspace);
+      assert.equal(await fs.readFile(path.join(firstWorkspace, 'asset.part'), 'utf8'), 'checkpoint data');
+      return {name: 'completed.mp4'};
+    });
+    await command('state');
+    assert.equal(current[0].state, 'paused');
+    assert.equal((await command('add', {authorized: true, name: 'duplicate', url})).error, 'duplicate_download');
+    await command('resume', {id: restoredId});
+    for (let attempt = 0; current[0].state !== 'done' && attempt < 200; attempt++) await sleep(15);
+    assert.equal(current[0].state, 'done');
+    await manager.close();
+    manager = connect(async () => assert.fail('completed work should not rerun'));
+    await command('state');
+    assert.equal(current[0].state, 'done');
+    const journal = await fs.readFile(path.join(storageRoot, profileId, 'queue.json'), 'utf8');
+    assert(!journal.includes(url));
+    await assert.rejects(fs.stat(firstWorkspace), /ENOENT/);
+  } finally {
+    await manager?.close();
+    if (path.dirname(storageRoot) === path.resolve(os.tmpdir())) {
+      await fs.rm(storageRoot, {recursive: true, force: true});
+    }
+  }
 });

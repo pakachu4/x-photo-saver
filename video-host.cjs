@@ -319,7 +319,7 @@ if (require.main === module) {
       }
       if (request?.action === 'public-manager') {
         const {startPublicManager} = require('./public-manager.cjs');
-        manager = startPublicManager({respond, chooseDestination: async folder =>
+        manager = startPublicManager({respond, profileId: request.profileId, chooseDestination: async folder =>
           folder ? checkedFolder(folder) : fs.mkdir(defaultDestination, {recursive: true}).then(() => defaultDestination)});
         continue;
       }

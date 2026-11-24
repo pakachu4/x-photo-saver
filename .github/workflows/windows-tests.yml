@@ -1,0 +1,43 @@
+name: Windows tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Prepare FFmpeg
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -or
+              -not (Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            'C:\ProgramData\chocolatey\bin' >> $env:GITHUB_PATH
+          }
+      - name: Check syntax and run tests
+        shell: pwsh
+        run: |
+          ffmpeg -version | Select-Object -First 1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($file in Get-ChildItem -File -Include *.js,*.cjs -Path (Join-Path $PWD '*')) {
+            node --check $file.FullName
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          $testFiles = @(Get-ChildItem -File -Filter '*.test.cjs' | Select-Object -ExpandProperty FullName)
+          node --test @testFiles
+          exit $LASTEXITCODE
