@@ -1,0 +1,52 @@
+name: Windows tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Prepare FFmpeg
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'xps-ffmpeg-9.1.zip'
+          $destination = Join-Path $env:RUNNER_TEMP 'xps-ffmpeg-9.1'
+          $url = 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip'
+          $expectedHash = 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd'
+          curl.exe --fail --location --silent --show-error --retry 3 $url -o $archive
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ne $expectedHash) {
+            throw 'FFmpeg archive SHA-256 mismatch'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $destination
+          $bin = Join-Path $destination 'ffmpeg-9.1-essentials_build\bin'
+          foreach ($binary in @('ffmpeg.exe', 'ffprobe.exe')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $bin $binary))) { throw "Missing $binary" }
+          }
+          $bin >> $env:GITHUB_PATH
+      - name: Check syntax and run tests
+        shell: pwsh
+        run: |
+          ffmpeg -version | Select-Object -First 1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($file in Get-ChildItem -File -Include *.js,*.cjs -Path (Join-Path $PWD '*')) {
+            node --check $file.FullName
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          $testFiles = @(Get-ChildItem -File -Filter '*.test.cjs' | Select-Object -ExpandProperty FullName)
+          node --test @testFiles
+          exit $LASTEXITCODE

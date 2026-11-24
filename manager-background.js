@@ -3,13 +3,24 @@
   let port;
   let requestId = 0;
   let writes = Promise.resolve();
+  let profile;
   const pending = new Map();
+
+  function profileId() {
+    profile ||= chrome.storage.local.get('publicDownloadProfile').then(async ({publicDownloadProfile}) => {
+      if (publicDownloadProfile) return publicDownloadProfile;
+      const id = crypto.randomUUID();
+      await chrome.storage.local.set({publicDownloadProfile: id});
+      return id;
+    }).catch(error => { profile = undefined; throw error; });
+    return profile;
+  }
 
   function setQueue(data) {
     writes = writes.then(() => chrome.storage.session.set({publicDownloadQueue: data})).catch(() => {});
   }
 
-  function ensureManager() {
+  function ensureManager(profileId) {
     if (port) return port;
     const connected = chrome.runtime.connectNative('com.xphotosaver.video');
     port = connected;
@@ -42,7 +53,7 @@
           disconnected: Boolean(unavailable)}});
       }).catch(() => {});
     });
-    connected.postMessage({action: 'public-manager'});
+    connected.postMessage({action: 'public-manager', profileId});
     return port;
   }
 
@@ -58,8 +69,9 @@
         command.quality = null;
       }
       const {saveFolder, publicDownloadConcurrency} = await chrome.storage.local.get(['saveFolder', 'publicDownloadConcurrency']);
+      const idForProfile = await profileId();
       const starting = !port;
-      const active = ensureManager();
+      const active = ensureManager(idForProfile);
       if (starting && Number.isInteger(publicDownloadConcurrency)) active.postMessage({command: 'concurrency', value: publicDownloadConcurrency});
       if (command.command === 'add') command.folder = saveFolder;
       if (command.command === 'concurrency') {

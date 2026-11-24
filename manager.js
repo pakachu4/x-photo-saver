@@ -18,6 +18,9 @@ const errors = {
   non_public_address: '공개 네트워크에서 접근할 수 있는 주소가 필요합니다.',
   duplicate_download: '같은 주소와 화질이 이미 대기열에 있습니다.',
   manager_disconnected: '저장 도우미 연결이 끊겼습니다.',
+  queue_in_use: '이 Edge 프로필의 이전 저장 도우미가 아직 종료 중입니다. 잠시 뒤 관리자를 다시 열어 주세요.',
+  queue_corrupt: '저장된 대기열을 읽지 못했습니다.',
+  queue_checkpoint_failed: '대기열 변경 사항을 디스크에 기록하지 못했습니다.',
   invalid_concurrency: '동시 다운로드는 1~8개로 설정해 주세요.',
   integrity_mismatch: 'MP4의 길이·형식·트랙 검증에 실패했습니다.',
   source_changed: '재생 목록이 바뀌었습니다. 주소와 화질을 다시 확인해 주세요.',
@@ -27,7 +30,7 @@ const errors = {
 const states = {
   queued: '대기', running: '다운로드 중', pausing: '일시정지 중', paused: '일시정지',
   canceling: '취소 중', canceled: '취소됨', done: '저장 및 검증 완료', failed: '실패',
-  interrupted: '연결 종료', 'retry-wait': '자동 재시도 대기'
+  interrupted: '연결 종료', 'retry-wait': '자동 재시도 대기', 'checkpoint-pending': '대기열 기록 확인 필요'
 };
 
 async function command(payload) {
@@ -80,6 +83,7 @@ function render(queue) {
     const actions = [];
     if (['queued', 'running', 'retry-wait'].includes(job.state)) actions.push(['pause', '일시정지']);
     if (job.state === 'paused') actions.push(['resume', '재개']);
+    if (job.state === 'checkpoint-pending') actions.push(['retry-checkpoint', '기록 다시 저장']);
     if (['queued', 'running', 'paused', 'pausing', 'retry-wait'].includes(job.state)) actions.push(['cancel', '취소']);
     for (const [operation, label] of actions) {
       const button = document.createElement('button');
