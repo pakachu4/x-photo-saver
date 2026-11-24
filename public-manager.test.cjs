@@ -7,6 +7,7 @@ const path = require('node:path');
 const {randomUUID} = require('node:crypto');
 const {setTimeout: sleep} = require('node:timers/promises');
 const {startPublicManager} = require('./public-manager.cjs');
+const {openQueueStore} = require('./queue-store.cjs');
 const {publicMediaUrl} = require('./public-transport.cjs');
 const {probeMedia} = require('./public-download.cjs');
 const {Readable} = require('node:stream');
@@ -156,5 +157,20 @@ test('a restarted profile restores a paused job, reuses its workspace and record
     if (path.dirname(storageRoot) === path.resolve(os.tmpdir())) {
       await fs.rm(storageRoot, {recursive: true, force: true});
     }
+  }
+});
+
+test('one profile cannot open competing queue writers', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'xps-lock-test-'));
+  const profile = randomUUID();
+  let first;
+  try {
+    first = await openQueueStore(profile, root);
+    await assert.rejects(openQueueStore(profile, root), /queue_in_use/);
+    await first.close();
+    first = await openQueueStore(profile, root);
+  } finally {
+    await first?.close();
+    if (path.dirname(root) === path.resolve(os.tmpdir())) await fs.rm(root, {recursive: true, force: true});
   }
 });

@@ -24,12 +24,15 @@ async function replaceJson(file, data) {
 }
 
 async function lockProfile(profileKey) {
-  // The OS releases this loopback-only advisory lock even if Edge kills the host.
+  // Windows releases the named pipe even if Edge kills the native host.
   const hash = createHash('sha256').update(profileKey).digest();
   const socket = net.createServer(connection => connection.destroy());
+  const address = process.platform === 'win32'
+    ? {path: '\\\\.\\pipe\\xps-queue-' + hash.toString('hex').slice(0, 32), exclusive: true}
+    : {port: 49152 + (hash.readUInt16BE() % 16384), host: '127.0.0.1', exclusive: true};
   await new Promise((resolve, reject) => {
     socket.once('error', error => reject(error.code === 'EADDRINUSE' ? new Error('queue_in_use') : error));
-    socket.listen({port: 49152 + (hash.readUInt16BE() % 16384), host: '127.0.0.1', exclusive: true}, resolve);
+    socket.listen(address, resolve);
   });
   socket.unref();
   return () => new Promise(resolve => socket.close(resolve));
