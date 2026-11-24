@@ -28,6 +28,10 @@ function checkResponse(response, expected = 200) {
   throw error;
 }
 
+function strongETag(value) {
+  return typeof value === 'string' && value.length <= 512 && /^"[\x21\x23-\x7e\x80-\xff]*"$/.test(value) ? value : null;
+}
+
 async function readPlaylist(url, request, signal) {
   const response = await request(url, {signal});
   checkResponse(response);
@@ -127,16 +131,18 @@ async function saveAsset(url, target, request, signal, report, allowRange = fals
     response.destroy();
     throw new Error('invalid_mp4_response');
   }
-  const etag = response.headers.etag || '';
+  const etag = strongETag(response.headers.etag);
   if (!ranged) {
     await fs.rm(metadata, {force: true});
     await fs.rm(part, {force: true});
   }
-  if (allowRange && /^"[^"\r\n]+"$/.test(etag)) await fs.writeFile(metadata, etag);
+  if (allowRange && etag) await fs.writeFile(metadata, etag);
   const prefix = ranged ? size : 0;
   let bytes = 0;
+  const hash = allowRange ? null : createHash('sha256');
   const meter = new Transform({transform(chunk, _encoding, callback) {
     bytes += chunk.length;
+    hash?.update(chunk);
     report(chunk.length, responseBytes > 0 ? prefix + responseBytes : null, prefix);
     callback(null, chunk);
   }});
@@ -148,6 +154,7 @@ async function saveAsset(url, target, request, signal, report, allowRange = fals
   }
   await fs.rename(part, target);
   await fs.rm(metadata, {force: true});
+  return {etag, bytes, sha256: hash?.digest('hex')};
 }
 
 async function verifyMp4(file, expected, signal) {
@@ -179,6 +186,66 @@ async function fileDigest(file, signal) {
   return hash.digest('hex');
 }
 
+async function readPublishedReceipt(receiptFile) {
+  if (!receiptFile) return null;
+  const contents = await fs.readFile(receiptFile, 'utf8').catch(error => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (contents === null) return null;
+  const saved = JSON.parse(contents);
+  if (typeof saved?.name !== 'string' || !/^영상_[^<>:"/\\|?*\x00-\x1f]+\.mp4$/i.test(saved.name) ||
+      !/^[a-f0-9]{64}$/.test(saved.sha256 || '')) throw new Error('publish_receipt_mismatch');
+  if (saved.integrity) {
+    const {duration, width, height, video, audio, sha256} = saved.integrity;
+    if (!Number.isFinite(duration) || duration <= 0 || !Number.isInteger(width) || width <= 0 ||
+        !Number.isInteger(height) || height <= 0 || typeof video !== 'string' ||
+        (audio !== null && typeof audio !== 'string') || sha256 !== saved.sha256) {
+      throw new Error('publish_receipt_mismatch');
+    }
+  }
+  return saved;
+}
+
+async function digestIfPresent(file, signal) {
+  return fileDigest(file, signal).catch(error => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+}
+
+async function recoverPublished(receipt, destination, signal) {
+  if (!receipt) return null;
+  const file = path.join(destination, receipt.name);
+  if (await digestIfPresent(file, signal) !== receipt.sha256) return null;
+  const integrity = receipt.integrity || await verifyMp4(file, {}, signal);
+  if (integrity.sha256 !== receipt.sha256) throw new Error('publish_receipt_mismatch');
+  return {name: receipt.name, ...integrity};
+}
+
+async function revalidateSegments(assets, workspace, present, request, signal) {
+  const cached = new Set();
+  for (const [address, name] of assets) {
+    if (!present.has(name)) continue;
+    const target = path.join(workspace, name);
+    const file = await fs.stat(target).catch(error => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (!file) continue;
+    const validator = await fs.readFile(target + '.validator.json', 'utf8').then(JSON.parse).catch(() => null);
+    if (!strongETag(validator?.etag) || validator.bytes !== file.size ||
+        validator.sha256 !== await fileDigest(target, signal)) return new Set();
+    const response = await request(address, {signal, headers: {'If-None-Match': validator.etag}});
+    if (response.statusCode >= 400) checkResponse(response);
+    const unchanged = response.statusCode === 304 && strongETag(response.headers.etag) === validator.etag;
+    response.destroy();
+    if (!unchanged) return new Set();
+    cached.add(address);
+  }
+  return cached;
+}
+
 async function publishAcrossVolumes(file, target, signal, receiptFile) {
   if (!receiptFile || process.platform !== 'win32') {
     await fs.copyFile(file, target, constants.COPYFILE_EXCL);
@@ -207,28 +274,12 @@ async function publishAcrossVolumes(file, target, signal, receiptFile) {
 }
 
 async function publish(file, destination, name, integrity, signal, receiptFile) {
-  if (receiptFile) {
-    const text = await fs.readFile(receiptFile, 'utf8').catch(error => {
-      if (error.code === 'ENOENT') return null;
-      throw error;
-    });
-    if (text) {
-      const saved = JSON.parse(text);
-      if (typeof saved.name !== 'string' || !/^영상_[^<>:"/\\|?*\x00-\x1f]+\.mp4$/i.test(saved.name) ||
-          saved.sha256 !== integrity.sha256) throw new Error('publish_receipt_mismatch');
-      const existing = await fileDigest(path.join(destination, saved.name), signal).catch(error => {
-        if (error.code === 'ENOENT') return null;
-        throw error;
-      });
-      if (existing === integrity.sha256) return saved.name;
-    }
-  }
   for (let duplicate = 0; duplicate < 1000; duplicate++) {
     const filename = name + (duplicate ? ' (' + duplicate + ')' : '') + '.mp4';
     const target = path.join(destination, filename);
     try {
       signal.throwIfAborted();
-      if (receiptFile) await replaceJson(receiptFile, {name: filename, sha256: integrity.sha256});
+      if (receiptFile) await replaceJson(receiptFile, {name: filename, sha256: integrity.sha256, integrity});
       try { await fs.link(file, target); }
       catch (error) {
         if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV'].includes(error.code)) throw error;
@@ -238,10 +289,7 @@ async function publish(file, destination, name, integrity, signal, receiptFile) 
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
       if (receiptFile) {
-        const existing = await fileDigest(target, signal).catch(failure => {
-          if (failure.code === 'ENOENT') return null;
-          throw failure;
-        });
+        const existing = await digestIfPresent(target, signal);
         if (existing === integrity.sha256) return filename;
       }
     }
@@ -252,6 +300,10 @@ async function publish(file, destination, name, integrity, signal, receiptFile) 
 async function downloadPublic(job, {workspace, destination, signal, report, request = requestPublic, durable = false}) {
   const url = publicMediaUrl(job.url);
   await fs.mkdir(workspace, {recursive: true});
+  const receiptFile = durable ? path.join(workspace, 'publish.json') : null;
+  const receipt = await readPublishedReceipt(receiptFile);
+  const published = await recoverPublished(receipt, destination, signal);
+  if (published) return published;
   let expected = {};
   const output = path.join(workspace, 'result.mp4');
   if (/\.mp4$/i.test(url.pathname)) {
@@ -269,6 +321,15 @@ async function downloadPublic(job, {workspace, destination, signal, report, requ
     const previous = await fs.readFile(fingerprint, 'utf8').catch(() => '');
     if (previous && previous !== sourceDigest) throw new Error('source_changed');
     if (!previous) await fs.writeFile(fingerprint, sourceDigest, {flag: 'wx'});
+    const present = new Set(await fs.readdir(workspace));
+    const cached = await revalidateSegments(assets, workspace, present, request, signal);
+    // Invalidate the whole cache before fetching any replacement. Even a
+    // crash during the new transfer cannot resurrect an older segment.
+    for (const [address, name] of assets) {
+      if (cached.has(address)) continue;
+      if (present.has(name + '.validator.json')) await fs.rm(path.join(workspace, name + '.validator.json'), {force: true});
+      if (present.has(name)) await fs.rm(path.join(workspace, name), {force: true});
+    }
     let complete = 0;
     const remaining = assets.entries();
     const stopSegments = new AbortController();
@@ -279,8 +340,10 @@ async function downloadPublic(job, {workspace, destination, signal, report, requ
         for (const [address, name] of remaining) {
           segmentSignal.throwIfAborted();
           const target = path.join(workspace, name);
-          if (!(await fs.stat(target).catch(() => null))) {
-            await saveAsset(address, target, request, segmentSignal, bytes => report({bytes, complete, count: assets.size}));
+          if (!cached.has(address)) {
+            const validator = await saveAsset(address, target, request, segmentSignal,
+              bytes => report({bytes, complete, count: assets.size}));
+            if (validator.etag) await replaceJson(target + '.validator.json', validator);
           }
           report({bytes: 0, complete: ++complete, count: assets.size});
         }
@@ -311,8 +374,7 @@ async function downloadPublic(job, {workspace, destination, signal, report, requ
   const integrity = await verifyMp4(output, expected, signal);
   signal.throwIfAborted();
   const name = job.name.replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ').trim().slice(0, 80);
-  const receipt = durable ? path.join(workspace, 'publish.json') : null;
-  return {name: await publish(output, destination, '영상_' + (name || '다운로드'), integrity, signal, receipt), ...integrity};
+  return {name: await publish(output, destination, '영상_' + (name || '다운로드'), integrity, signal, receiptFile), ...integrity};
 }
 
 module.exports = {downloadPublic, probeMedia, retryable};

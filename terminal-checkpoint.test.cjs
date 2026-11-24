@@ -1,0 +1,132 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const {randomUUID} = require('node:crypto');
+const {setTimeout: sleep} = require('node:timers/promises');
+const {startPublicManager} = require('./public-manager.cjs');
+const {openQueueStore} = require('./queue-store.cjs');
+
+async function fixture(blocked) {
+  const storageRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'xps-checkpoint-test-'));
+  const profileId = randomUUID();
+  const root = path.join(storageRoot, profileId);
+  const replies = new Map();
+  const events = [];
+  let fail = true;
+  let requestId = 0;
+  let manager;
+  let rows = [];
+  return {
+    root, events,
+    allow() { fail = false; },
+    connect(run) {
+      rows = [];
+      manager = startPublicManager({
+        profileId, storageRoot, run, chooseDestination: async () => path.join(storageRoot, 'output'),
+        openStore: async (...args) => {
+          const store = await openQueueStore(...args);
+          return {...store, async save(records) {
+            if (fail && records.some(record => record.state === blocked)) throw new Error('injected_write_failure');
+            await store.save(records);
+          }};
+        },
+        respond(event) {
+          events.push(event);
+          if (event.type === 'queue') rows = event.jobs;
+          if (event.type === 'reply') replies.get(event.requestId)?.(event);
+        }
+      });
+    },
+    command(command, fields = {}) {
+      const id = ++requestId;
+      return new Promise(resolve => {
+        replies.set(id, result => { replies.delete(id); resolve(result); });
+        manager.receive({command, requestId: id, ...fields});
+      });
+    },
+    async wait(state) {
+      for (let tries = 0; tries < 200; tries++) {
+        if (rows[0]?.state === state) return rows[0];
+        await sleep(10);
+      }
+      assert.fail('Queue did not reach ' + state + ': ' + JSON.stringify(rows));
+    },
+    async journal() { return JSON.parse(await fs.readFile(path.join(root, 'queue.json'), 'utf8')).jobs[0]; },
+    async close() { await manager.close(); manager = undefined; },
+    async cleanup() {
+      await manager?.close();
+      if (path.dirname(storageRoot) === path.resolve(os.tmpdir())) {
+        await fs.rm(storageRoot, {recursive: true, force: true});
+      }
+    }
+  };
+}
+
+const add = {authorized: true, name: 'test', url: 'https://media.example.com/test.mp4'};
+
+test('a failed completion checkpoint never reports success or removes the receipt, and can be retried', async () => {
+  const queue = await fixture('done');
+  try {
+    queue.connect(async (_job, {workspace}) => {
+      await fs.mkdir(workspace, {recursive: true});
+      await fs.writeFile(path.join(workspace, 'publish.json'), 'fixture receipt');
+      return {name: 'verified.mp4'};
+    });
+    await queue.command('add', add);
+    const pending = await queue.wait('checkpoint-pending');
+    assert.equal(pending.error, 'queue_checkpoint_failed');
+    assert.notEqual(pending.percent, 100);
+    assert.equal(pending.result, undefined);
+    assert(!queue.events.some(event => event.type === 'completed' || event.jobs?.some(job => job.state === 'done')));
+    assert.equal((await queue.journal()).state, 'running');
+    assert.equal(await fs.readFile(path.join(queue.root, pending.id, 'publish.json'), 'utf8'), 'fixture receipt');
+    assert.equal((await queue.command('retry-checkpoint', {id: pending.id})).error, 'queue_checkpoint_failed');
+    queue.allow();
+    assert.equal((await queue.command('retry-checkpoint', {id: pending.id})).error, undefined);
+    await queue.wait('done');
+    assert.equal((await queue.journal()).state, 'done');
+    assert.equal(queue.events.filter(event => event.type === 'completed').length, 1);
+    await assert.rejects(fs.stat(path.join(queue.root, pending.id)), /ENOENT/);
+    await queue.close();
+    queue.connect(() => assert.fail('completed job must not run after restart'));
+    await queue.command('state');
+    assert.equal((await queue.wait('done')).id, pending.id);
+  } finally { await queue.cleanup(); }
+});
+
+test('a failed cancellation checkpoint preserves durable intent and workspace across restart', async () => {
+  const queue = await fixture('canceled');
+  try {
+    let started;
+    const start = new Promise(resolve => { started = resolve; });
+    queue.connect(async (_job, {workspace, signal}) => {
+      await fs.mkdir(workspace, {recursive: true});
+      await fs.writeFile(path.join(workspace, 'asset.part'), 'incomplete');
+      started();
+      await sleep(15000, null, {signal});
+    });
+    await queue.command('add', add);
+    await start;
+    const running = await queue.wait('running');
+    assert.equal((await queue.command('cancel', {id: running.id})).error, undefined);
+    const pending = await queue.wait('checkpoint-pending');
+    assert.equal(pending.error, 'queue_checkpoint_failed');
+    assert(!queue.events.some(event => event.jobs?.some(job => job.state === 'canceled')));
+    assert.equal((await queue.journal()).state, 'canceling');
+    const workspace = path.join(queue.root, running.id);
+    assert.equal(await fs.readFile(path.join(workspace, 'asset.part'), 'utf8'), 'incomplete');
+    await queue.close();
+    queue.connect(() => assert.fail('canceled work must never restart the transfer'));
+    await queue.command('state');
+    assert.equal((await queue.wait('checkpoint-pending')).id, running.id);
+    assert.equal(await fs.readFile(path.join(workspace, 'asset.part'), 'utf8'), 'incomplete');
+    queue.allow();
+    assert.equal((await queue.command('retry-checkpoint', {id: running.id})).error, undefined);
+    await queue.wait('canceled');
+    assert.equal((await queue.journal()).state, 'canceled');
+    await assert.rejects(fs.stat(workspace), /ENOENT/);
+  } finally { await queue.cleanup(); }
+});

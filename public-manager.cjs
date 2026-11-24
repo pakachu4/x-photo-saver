@@ -13,7 +13,7 @@ function jobIdentity(url, quality, destination) {
 }
 
 function startPublicManager({respond, chooseDestination, run = downloadPublic, probe = probeMedia,
-  profileId, storageRoot}) {
+  profileId, storageRoot, openStore = openQueueStore}) {
   const jobs = [];
   const active = new Set();
   let concurrency = 3;
@@ -23,7 +23,7 @@ function startPublicManager({respond, chooseDestination, run = downloadPublic, p
   let historyWrites = Promise.resolve();
   let commands = Promise.resolve();
 
-  const ready = openQueueStore(profileId, storageRoot).then(async opened => {
+  const ready = openStore(profileId, storageRoot).then(async opened => {
     store = opened;
     try {
       const seen = new Set();
@@ -35,17 +35,21 @@ function startPublicManager({respond, chooseDestination, run = downloadPublic, p
         seen.add(record.id);
         const job = {id: record.id, name: record.name, identity: record.identity, attempts: record.attempts || 0,
           bytes: 0, speed: 0, percent: null, eta: null, workspace: path.join(store.root, record.id)};
-        if (terminal.has(record.state) || record.state === 'canceling') {
-          job.state = record.state === 'canceling' ? 'canceled' : record.state;
-          if (record.state === 'canceling' && typeof record.destination === 'string' && path.isAbsolute(record.destination)) {
-            job.destination = record.destination;
-          }
+        if (terminal.has(record.state)) {
+          job.state = record.state;
           if (job.state === 'done') {
             job.result = record.result;
             job.percent = 100;
           }
           job.error = record.error;
           await clearWorkspace(job).catch(() => {});
+        } else if (record.state === 'canceling') {
+          job.state = 'checkpoint-pending';
+          job.pendingOutcome = {state: 'canceled'};
+          job.cancelIntent = true;
+          if (typeof record.destination === 'string' && path.isAbsolute(record.destination)) {
+            job.destination = record.destination;
+          }
         } else {
           job.url = publicMediaUrl(record.url).href;
           job.quality = record.quality;
@@ -56,6 +60,9 @@ function startPublicManager({respond, chooseDestination, run = downloadPublic, p
         }
         jobs.push(job);
       }
+      for (const job of jobs) {
+        if (job.pendingOutcome) await commitTerminal(job, job.pendingOutcome);
+      }
     } catch (error) {
       await store.close();
       store = undefined;
@@ -64,19 +71,23 @@ function startPublicManager({respond, chooseDestination, run = downloadPublic, p
   });
   ready.catch(() => {});
 
-  function persist() {
-    const snapshot = jobs.map(job => {
-      const {id, name, identity, state, attempts, result, error} = job;
-      const record = {id, name, identity, state, attempts, result, error};
-      if (!terminal.has(state) && state !== 'canceling') {
-        Object.assign(record, {url: job.url, quality: job.quality, destination: job.destination});
-      }
-      if (state === 'canceling') record.destination = job.destination;
-      return record;
-    });
-    const write = historyWrites.then(() => store.save(snapshot)).catch(() => {
-      throw new Error('queue_checkpoint_failed');
-    });
+  function persist(target, override, onSaved) {
+    const write = historyWrites.then(async () => {
+      const snapshot = jobs.map(job => {
+        const fields = job === target ? {...job, ...override} : job;
+        const {id, name, identity, attempts, result, error} = fields;
+        const state = fields.state === 'checkpoint-pending' || (fields.state === 'canceling' && !fields.cancelIntent)
+          ? (fields.cancelIntent ? 'canceling' : 'paused') : fields.state;
+        const record = {id, name, identity, state, attempts, result, error};
+        if (!terminal.has(state) && state !== 'canceling') {
+          Object.assign(record, {url: job.url, quality: job.quality, destination: job.destination});
+        }
+        if (state === 'canceling') record.destination = job.destination;
+        return record;
+      });
+      await store.save(snapshot);
+      onSaved?.();
+    }).catch(() => { throw new Error('queue_checkpoint_failed'); });
     historyWrites = write.catch(() => {});
     return write;
   }
@@ -98,15 +109,47 @@ function startPublicManager({respond, chooseDestination, run = downloadPublic, p
     }
   }
 
+  function commitTerminal(job, outcome) {
+    if (job.checkpoint) return job.checkpoint;
+    job.checkpoint = writeTerminal(job, outcome).finally(() => { job.checkpoint = undefined; });
+    return job.checkpoint;
+  }
+
+  async function writeTerminal(job, outcome) {
+    job.state = 'checkpoint-pending';
+    job.pendingOutcome = outcome;
+    job.speed = 0;
+    job.eta = null;
+    try {
+      await persist(job, outcome, () => {
+        job.state = outcome.state;
+        job.result = outcome.result;
+        job.error = outcome.error;
+        job.pendingOutcome = undefined;
+        if (outcome.state === 'done') {
+          job.percent = 100;
+          job.eta = 0;
+        }
+      });
+    } catch {
+      job.error = 'queue_checkpoint_failed';
+      return false;
+    }
+    await clearWorkspace(job).catch(() => {});
+    if (outcome.state === 'done' && !closing) respond({type: 'completed', name: outcome.result.name});
+    return true;
+  }
+
   async function executeJob(job) {
     const signal = job.controller.signal;
     const start = performance.now();
     let transferred = 0;
+    let outcome;
     try {
       await persist();
       job.workspace ||= path.join(store.root, job.id);
       signal.throwIfAborted();
-      job.result = await run(job, {workspace: job.workspace, destination: job.destination, signal,
+      const result = await run(job, {workspace: job.workspace, destination: job.destination, signal,
         durable: profileId != null, report(event) {
         if (event.phase) {
           job.phase = event.phase;
@@ -128,11 +171,9 @@ function startPublicManager({respond, chooseDestination, run = downloadPublic, p
         }
         update(false);
       }});
-      job.state = 'done';
-      job.percent = 100;
-      job.eta = 0;
+      outcome = {state: 'done', result, error: undefined};
     } catch (error) {
-      if (job.cancelRequested) job.state = 'canceled';
+      if (job.cancelRequested) outcome = {state: 'canceled', error: undefined};
       else if (closing || job.pauseRequested || error?.message === 'queue_checkpoint_failed') {
         job.state = 'paused';
         if (error?.message === 'queue_checkpoint_failed') job.error = error.message;
@@ -144,19 +185,14 @@ function startPublicManager({respond, chooseDestination, run = downloadPublic, p
           pump();
         }, 1000 * 2 ** (job.attempts - 1));
       } else {
-        job.state = 'failed';
         const code = error?.code || error?.message;
-        job.error = typeof code === 'string' && /^[a-z0-9_]+$/i.test(code) ? code : 'download_failed';
+        outcome = {state: 'failed',
+          error: typeof code === 'string' && /^[a-z0-9_]+$/i.test(code) ? code : 'download_failed'};
       }
     } finally {
       job.speed = 0;
-      try {
-        await persist();
-        if (terminal.has(job.state)) await clearWorkspace(job).catch(() => {});
-        if (job.state === 'done' && !closing) respond({type: 'completed', name: job.result.name});
-      } catch {
-        job.error = 'queue_checkpoint_failed';
-      }
+      if (outcome) await commitTerminal(job, outcome);
+      else await persist().catch(() => { job.error = 'queue_checkpoint_failed'; });
     }
   }
 
@@ -170,6 +206,7 @@ function startPublicManager({respond, chooseDestination, run = downloadPublic, p
         job.attempts++;
         job.pauseRequested = false;
         job.cancelRequested = false;
+        job.cancelIntent = false;
         job.controller = new AbortController();
         const running = executeJob(job);
         active.add(running);
@@ -218,7 +255,7 @@ function startPublicManager({respond, chooseDestination, run = downloadPublic, p
       try { await persist(); }
       catch (error) { jobs.splice(jobs.indexOf(job), 1); throw error; }
       pump();
-    } else if (['pause', 'resume', 'cancel'].includes(command)) {
+    } else if (['pause', 'resume', 'cancel', 'retry-checkpoint'].includes(command)) {
       const job = jobs.find(item => item.id === message.id);
       if (!job) throw new Error('job_not_found');
       if (command === 'pause' && ['queued', 'running', 'retry-wait'].includes(job.state)) {
@@ -232,19 +269,35 @@ function startPublicManager({respond, chooseDestination, run = downloadPublic, p
         job.state = 'queued';
         job.attempts = 0;
         job.error = undefined;
-      } else if (command === 'cancel' && !['done', 'failed', 'canceled'].includes(job.state)) {
+      } else if (command === 'retry-checkpoint') {
+        if (job.state !== 'checkpoint-pending' || !job.pendingOutcome) throw new Error('checkpoint_not_pending');
+        if (!await commitTerminal(job, job.pendingOutcome)) {
+          update();
+          throw new Error('queue_checkpoint_failed');
+        }
+      } else if (command === 'cancel' && ['queued', 'running', 'paused', 'pausing', 'retry-wait'].includes(job.state)) {
+        const previous = job.state;
+        const running = previous === 'running' || previous === 'pausing';
+        job.state = 'canceling';
+        try {
+          await persist(job, {state: 'canceling', cancelIntent: true}, () => { job.cancelIntent = true; });
+        } catch (error) {
+          if (job.state === 'canceling') job.state = previous === 'retry-wait' ? 'paused' : previous;
+          update();
+          throw error;
+        }
         clearTimeout(job.timer);
-        if (['running', 'pausing', 'canceling'].includes(job.state)) {
+        if (running) {
           job.cancelRequested = true;
-          job.state = 'canceling';
           job.controller.abort();
         } else {
-          job.state = 'canceled';
-          await persist();
-          await clearWorkspace(job).catch(() => {});
+          if (!await commitTerminal(job, {state: 'canceled', error: undefined})) {
+            update();
+            throw new Error('queue_checkpoint_failed');
+          }
         }
       }
-      await persist();
+      if (command === 'pause' || command === 'resume') await persist();
       pump();
     } else throw new Error('invalid_command');
     if (!closing) respond({type: 'reply', requestId, value});

@@ -30,7 +30,7 @@ const errors = {
 const states = {
   queued: '대기', running: '다운로드 중', pausing: '일시정지 중', paused: '일시정지',
   canceling: '취소 중', canceled: '취소됨', done: '저장 및 검증 완료', failed: '실패',
-  interrupted: '연결 종료', 'retry-wait': '자동 재시도 대기'
+  interrupted: '연결 종료', 'retry-wait': '자동 재시도 대기', 'checkpoint-pending': '대기열 기록 확인 필요'
 };
 
 async function command(payload) {
@@ -83,6 +83,7 @@ function render(queue) {
     const actions = [];
     if (['queued', 'running', 'retry-wait'].includes(job.state)) actions.push(['pause', '일시정지']);
     if (job.state === 'paused') actions.push(['resume', '재개']);
+    if (job.state === 'checkpoint-pending') actions.push(['retry-checkpoint', '기록 다시 저장']);
     if (['queued', 'running', 'paused', 'pausing', 'retry-wait'].includes(job.state)) actions.push(['cancel', '취소']);
     for (const [operation, label] of actions) {
       const button = document.createElement('button');
