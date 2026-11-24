@@ -173,6 +173,9 @@ function startPublicManager({respond, chooseDestination, run = downloadPublic, p
       }});
       outcome = {state: 'done', result, error: undefined};
     } catch (error) {
+      // A transfer can fail while the cancel command is committing its intent.
+      // Wait for that decision before retrying or writing a conflicting state.
+      if (job.cancelCheckpoint) await job.cancelCheckpoint.catch(() => {});
       if (job.cancelRequested) outcome = {state: 'canceled', error: undefined};
       else if (closing || job.pauseRequested || error?.message === 'queue_checkpoint_failed') {
         job.state = 'paused';
@@ -279,16 +282,22 @@ function startPublicManager({respond, chooseDestination, run = downloadPublic, p
         const previous = job.state;
         const running = previous === 'running' || previous === 'pausing';
         job.state = 'canceling';
+        const checkpoint = persist(job, {state: 'canceling', cancelIntent: true}, () => {
+          job.cancelIntent = true;
+          if (running) job.cancelRequested = true;
+        });
+        job.cancelCheckpoint = checkpoint;
         try {
-          await persist(job, {state: 'canceling', cancelIntent: true}, () => { job.cancelIntent = true; });
+          await checkpoint;
         } catch (error) {
           if (job.state === 'canceling') job.state = previous === 'retry-wait' ? 'paused' : previous;
           update();
           throw error;
+        } finally {
+          job.cancelCheckpoint = undefined;
         }
         clearTimeout(job.timer);
         if (running) {
-          job.cancelRequested = true;
           job.controller.abort();
         } else {
           if (!await commitTerminal(job, {state: 'canceled', error: undefined})) {

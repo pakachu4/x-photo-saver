@@ -9,7 +9,7 @@ const {setTimeout: sleep} = require('node:timers/promises');
 const {startPublicManager} = require('./public-manager.cjs');
 const {openQueueStore} = require('./queue-store.cjs');
 
-async function fixture(blocked) {
+async function fixture(blocked, beforeSave = async () => {}) {
   const storageRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'xps-checkpoint-test-'));
   const profileId = randomUUID();
   const root = path.join(storageRoot, profileId);
@@ -29,6 +29,7 @@ async function fixture(blocked) {
         openStore: async (...args) => {
           const store = await openQueueStore(...args);
           return {...store, async save(records) {
+            await beforeSave(records);
             if (fail && records.some(record => record.state === blocked)) throw new Error('injected_write_failure');
             await store.save(records);
           }};
@@ -129,4 +130,42 @@ test('a failed cancellation checkpoint preserves durable intent and workspace ac
     assert.equal((await queue.journal()).state, 'canceled');
     await assert.rejects(fs.stat(workspace), /ENOENT/);
   } finally { await queue.cleanup(); }
+});
+
+test('a transfer failure during a competing cancellation cannot put the canceled job back in the queue', async () => {
+  let releaseSave;
+  let saving;
+  let failTransfer;
+  let started;
+  const gate = new Promise(resolve => { releaseSave = resolve; });
+  const writeStarted = new Promise(resolve => { saving = resolve; });
+  const transferStarted = new Promise(resolve => { started = resolve; });
+  const transferResult = new Promise((_resolve, reject) => { failTransfer = reject; });
+  const queue = await fixture(null, async records => {
+    if (records.some(record => record.state === 'canceling')) {
+      saving();
+      await gate;
+    }
+  });
+  try {
+    queue.connect(async () => {
+      started();
+      return transferResult;
+    });
+    await queue.command('add', add);
+    await transferStarted;
+    const running = await queue.wait('running');
+    const cancel = queue.command('cancel', {id: running.id});
+    await writeStarted;
+    failTransfer(Object.assign(new Error('http_503'), {retryable: true}));
+    await sleep(15);
+    releaseSave();
+    assert.equal((await cancel).error, undefined);
+    await queue.wait('canceled');
+    assert.equal((await queue.journal()).state, 'canceled');
+    assert(!queue.events.some(event => event.jobs?.some(job => job.state === 'retry-wait')));
+  } finally {
+    releaseSave();
+    await queue.cleanup();
+  }
 });
