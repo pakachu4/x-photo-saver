@@ -23,12 +23,21 @@ jobs:
       - name: Prepare FFmpeg
         shell: pwsh
         run: |
-          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -or
-              -not (Get-Command ffprobe -ErrorAction SilentlyContinue)) {
-            choco install ffmpeg -y --no-progress
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            'C:\ProgramData\chocolatey\bin' >> $env:GITHUB_PATH
+          $archive = Join-Path $env:RUNNER_TEMP 'xps-ffmpeg-9.1.zip'
+          $destination = Join-Path $env:RUNNER_TEMP 'xps-ffmpeg-9.1'
+          $url = 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip'
+          $expectedHash = 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd'
+          curl.exe --fail --location --silent --show-error --retry 3 $url -o $archive
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ne $expectedHash) {
+            throw 'FFmpeg archive SHA-256 mismatch'
           }
+          Expand-Archive -LiteralPath $archive -DestinationPath $destination
+          $bin = Join-Path $destination 'ffmpeg-9.1-essentials_build\bin'
+          foreach ($binary in @('ffmpeg.exe', 'ffprobe.exe')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $bin $binary))) { throw "Missing $binary" }
+          }
+          $bin >> $env:GITHUB_PATH
       - name: Check syntax and run tests
         shell: pwsh
         run: |
