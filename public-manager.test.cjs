@@ -1,0 +1,90 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const {setTimeout: sleep} = require('node:timers/promises');
+const {startPublicManager} = require('./public-manager.cjs');
+const {publicMediaUrl} = require('./public-transport.cjs');
+const {probeMedia} = require('./public-download.cjs');
+const {Readable} = require('node:stream');
+
+test('public transport refuses private or credential-bearing addresses and encrypted playlists', async () => {
+  for (const link of ['http://public.example/a.mp4', 'https://127.0.0.1/a.mp4',
+    'https://media.example.com/a.mp4?token=secret', 'https://customer:password@media.example.com/a.mp4']) {
+    assert.throws(() => publicMediaUrl(link), /unsupported_public_url/);
+  }
+  assert.throws(() => publicMediaUrl('https://different.example.com/a.ts', 'https://media.example.com/master.m3u8'), /cross_origin_media/);
+  await assert.rejects(probeMedia('https://media.example.com/master.m3u8', async () => Object.assign(
+    Readable.from([Buffer.from('#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="key"\n#EXTINF:1,\na.ts\n#EXT-X-ENDLIST')]),
+    {statusCode: 200, headers: {}}
+  )), /protected_playlist/);
+});
+
+test('queue pauses, preserves workspace, resumes, retries and cancels with a job limit', async () => {
+  let current = [];
+  let nextId = 0;
+  const replies = new Map();
+  const workspaces = new Map();
+  const steps = new Map();
+  const ready = new Set();
+  let maxRunning = 0;
+  const manager = startPublicManager({chooseDestination: async () => 'test-destination', respond(event) {
+    if (event.type === 'queue') {
+      current = event.jobs;
+      maxRunning = Math.max(maxRunning, current.filter(job => job.state === 'running').length);
+    }
+    if (event.type === 'reply') replies.get(event.requestId)?.(event);
+  }, async run(job, {workspace, signal, report}) {
+    const step = (steps.get(job.name) || 0) + 1;
+    steps.set(job.name, step);
+    workspaces.set(job.name, workspace);
+    await fs.mkdir(workspace, {recursive: true});
+    const marker = workspace + '/cache-marker';
+    if (step === 1) await fs.writeFile(marker, 'retained');
+    if (step > 1) assert.equal(await fs.readFile(marker, 'utf8'), 'retained');
+    ready.add(job.name);
+    report({bytes: 10, total: 100});
+    if (job.name === 'pause' && step === 1) await sleep(5000, null, {signal});
+    if (job.name === 'retry' && step === 1) throw Object.assign(new Error('http_503'), {retryable: true});
+    return {name: job.name + '.mp4'};
+  }});
+  const command = (operation, args = {}) => new Promise(resolve => {
+    const requestId = ++nextId;
+    replies.set(requestId, resolve);
+    manager.receive({command: operation, requestId, ...args});
+  });
+  async function until(name, state) {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const job = current.find(item => item.name === name && item.state === state);
+      if (job) return job;
+      await sleep(15);
+    }
+    assert.fail(name + ' never reached ' + state);
+  }
+  const add = name => command('add', {name, authorized: true, url: 'https://media.example.com/' + name + '.mp4'});
+  try {
+    await command('concurrency', {value: 1});
+    assert.equal((await command('add', {url: 'https://media.example.com/a.mp4'})).error, 'permission_required');
+    await add('pause');
+    const running = await until('pause', 'running');
+    for (let attempt = 0; !ready.has('pause') && attempt < 200; attempt++) await sleep(15);
+    assert(ready.has('pause'));
+    assert.equal((await add('pause')).error, 'duplicate_download');
+    await add('cancel');
+    const canceled = await until('cancel', 'queued');
+    await command('cancel', {id: canceled.id});
+    await until('cancel', 'canceled');
+    await command('pause', {id: running.id});
+    const paused = await until('pause', 'paused');
+    await command('resume', {id: paused.id});
+    await until('pause', 'done');
+    await add('retry');
+    await until('retry', 'retry-wait');
+    const retried = await until('retry', 'done');
+    assert.equal(retried.attempts, 2);
+    assert.equal(maxRunning, 1);
+  } finally {
+    await manager.close();
+  }
+  for (const workspace of workspaces.values()) await assert.rejects(fs.stat(workspace), /ENOENT/);
+});

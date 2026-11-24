@@ -1,0 +1,18 @@
+.xps-timeline-save {
+  align-self: flex-start;
+  margin: 4px 12px 10px;
+  padding: 5px 11px;
+  border: 1px solid currentColor;
+  border-radius: 99px;
+  background: transparent;
+  color: inherit;
+  font: 600 12px system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.xps-timeline-save:hover:not(:disabled) { background: rgba(127, 127, 127, .15); }
+.xps-timeline-save:focus-visible { outline: 2px solid #1d9bf0; outline-offset: 2px; }
+.xps-timeline-save:disabled { opacity: .65; cursor: default; }
+
+.xps-people { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: -4px 12px 10px; font: 12px system-ui, sans-serif; }
+.xps-people .xps-timeline-save { margin: 0; }

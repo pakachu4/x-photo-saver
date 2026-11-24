@@ -1,0 +1,26 @@
+/video-host.cmd
+/video-host.json
+/.env
+/.env.*
+/*.local.json
+/.vs/
+/node_modules/
+/dist/
+/out/
+/downloads/
+/browser-profile/
+/test-results/
+*.part
+*.crdownload
+*.mp4
+*.mkv
+*.webm
+*.m4s
+*.ts
+*.log
+Cookies
+Cookies-journal
+Login Data
+Login Data-journal
+Secure Preferences
+Preferences

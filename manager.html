@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>다운로드 관리자</title>
+  <link rel="stylesheet" href="manager.css">
+  <script src="manager.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>다운로드 관리자</h1>
+      <button type="button" id="folder">저장 폴더 설정</button>
+    </header>
+    <form id="add-job">
+      <label for="url">MP4 또는 HLS 주소</label>
+      <input id="url" type="url" placeholder="https://…" required maxlength="2048" autocomplete="off">
+      <div class="fields">
+        <div><label for="name">파일 이름</label><input id="name" maxlength="80" placeholder="제목"></div>
+        <div><label for="quality">화질</label><select id="quality"><option value="">최고 화질</option></select></div>
+      </div>
+      <label class="check"><input id="authorized" type="checkbox" required> 이 미디어를 파일로 저장할 권한이 있습니다.</label>
+      <div class="actions">
+        <button type="submit">대기열에 추가</button>
+        <button type="button" id="probe">화질 확인</button>
+      </div>
+      <p id="feedback" role="status"></p>
+    </form>
+    <section class="queue" aria-labelledby="queue-title">
+      <header>
+        <h2 id="queue-title">다운로드 목록</h2>
+        <label for="concurrency">동시 다운로드 <input id="concurrency" type="number" value="3" min="1" max="8" step="1" required></label>
+      </header>
+      <p id="folder-path"></p>
+      <p id="empty">대기열이 비어 있습니다.</p>
+      <div class="job-list" id="jobs"></div>
+    </section>
+  </main>
+</body>
+</html>

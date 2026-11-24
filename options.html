@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>X 사진·영상 저장 폴더</title>
+  <link rel="stylesheet" href="popup.css">
+  <script src="idols.js" defer></script>
+  <script src="naming.js" defer></script>
+  <script src="options.js" defer></script>
+</head>
+<body class="options">
+  <main>
+    <h1>저장 폴더</h1>
+    <p>선택한 폴더에 바로 저장됩니다. 파일명에 계정명과 게시글 앞부분이 들어갑니다.</p>
+    <output id="folder" aria-label="현재 저장 폴더" aria-live="polite"></output>
+    <div class="options-actions">
+      <button type="button" id="choose" disabled>폴더 선택</button>
+      <button type="button" id="reset" disabled>기본 위치 사용</button>
+      <button type="button" id="check">영상 저장 연결 확인</button>
+    </div>
+    <p id="feedback" role="status"></p>
+
+    <h2><label for="rules">사람별 폴더</label></h2>
+    <p id="rules-help">한 줄에 한 사람씩 <code>폴더이름: 단어, 단어</code> 형식으로 적습니다. 계정명이나 게시글에 단어가 있으면 저장 폴더 안의 그 이름 폴더에 저장합니다. 여러 사람이 걸리면 <code>여러명</code> 폴더, 아무도 없으면 저장 폴더에 바로 저장합니다. 직접 적은 규칙과 아이돌 이름 목록에서 함께 찾습니다. "받아 둔 파일 정리"는 저장된 규칙으로 저장 폴더에 이미 있는 이 확장의 파일만 옮깁니다(파일 이름 속 계정명과 글 앞 32자 기준).</p>
+    <label class="check"><input type="checkbox" id="use-idols"> 아이돌 이름 목록도 사용 (주요 걸그룹 멤버를 규칙 없이 자동으로 나눔)</label>
+    <textarea id="rules" rows="8" spellcheck="false" aria-describedby="rules-help"></textarea>
+    <div class="options-actions">
+      <button type="button" id="save-rules">규칙 저장</button>
+      <button type="button" id="default-rules">기본 규칙으로</button>
+      <button type="button" id="sort-existing">받아 둔 파일 정리</button>
+    </div>
+    <p id="rules-feedback" role="status"></p>
+  </main>
+</body>
+</html>

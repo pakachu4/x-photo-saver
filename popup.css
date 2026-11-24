@@ -1,0 +1,33 @@
+:root { color-scheme: light dark; font: 14px "Malgun Gothic", system-ui, sans-serif; }
+body { margin: 0; width: 290px; background: light-dark(#f1f7f6,#172723); color: light-dark(#172e2a,#e1f2ee); }
+main { padding: 16px; }
+h1 { margin: 0; font-size: 18px; }
+p { margin: 10px 0 14px; line-height: 1.5; min-height: 42px; }
+button { width: 100%; padding: 10px; border: 0; border-radius: 8px; background: #086455; color: white; font: inherit; font-weight: 700; cursor: pointer; }
+button:disabled { opacity: .55; cursor: default; }
+#rescan, #settings, #download-manager { margin-top: 8px; background: transparent; color: inherit; border: 1px solid #29a58f; }
+button:focus-visible { outline: 2px solid #29a58f; outline-offset: 3px; }
+.options { width: auto; min-height: 100vh; }
+.options main { max-width: 560px; margin: 48px auto; padding: 24px; }
+.options p { min-height: 0; }
+.options output { display: block; padding: 12px; border: 1px solid #29a58f; border-radius: 8px; overflow-wrap: anywhere; }
+.options-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.options-actions button { width: auto; padding-inline: 14px; }
+.options h2 { margin: 32px 0 0; font-size: 16px; }
+.options textarea { box-sizing: border-box; width: 100%; padding: 10px; border: 1px solid #29a58f; border-radius: 8px;
+  background: transparent; color: inherit; font: 14px Consolas, "Malgun Gothic", monospace; }
+.options textarea:focus-visible { outline: 2px solid #29a58f; outline-offset: 2px; }
+.options .check { display: flex; gap: 8px; align-items: center; margin: 0 0 10px; }
+#diagnostics { margin-top: 12px; }
+#diagnostic-status { min-height: 0; overflow-wrap: anywhere; }
+#diagnostic-result { margin: 0 0 12px; }
+#diagnostic-result dt { font-weight: 700; margin-top: 9px; }
+#diagnostic-result dd { margin: 2px 0 0; line-height: 1.45; }
+#download-test { margin-top: 12px; }
+#download-test summary { cursor: pointer; margin-bottom: 8px; }
+#self-test-concurrency { width: 4rem; margin: 0 0 8px 6px; font: inherit; }
+#download-test-status { min-height: 0; }
+#download-test-jobs { padding-inline-start: 1.2em; }
+#page-download { margin-top: 14px; }
+.page-download-permission { display: flex; gap: 6px; align-items: flex-start; margin-bottom: 8px; }
+#page-download-status { min-height: 0; }

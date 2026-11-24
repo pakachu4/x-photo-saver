@@ -1,0 +1,132 @@
+if (typeof importScripts === 'function') importScripts('idols.js', 'naming.js', 'manager-background.js');
+
+async function queuePostDownloads(id, media, post) {
+  if (typeof id !== 'string' || !/^\d{1,24}$/.test(id) || !Array.isArray(media) || !media.length || media.length > 8) {
+    throw new Error('저장할 파일 목록이 올바르지 않음');
+  }
+  let saveFolder, personRules, useIdols;
+  try { ({saveFolder, personRules, useIdols} = await chrome.storage.local.get(['saveFolder', 'personRules', 'useIdols'])); }
+  catch { throw new Error('저장 폴더 설정을 읽지 못함'); }
+  let subfolder;
+  try { subfolder = personFolder(post, personRules ?? defaultPersonRules, useIdols !== false); }
+  catch { throw new Error('사람별 폴더 규칙이 올바르지 않음'); }
+
+  const results = await Promise.allSettled(media.map(async item => {
+    let url;
+    try { url = new URL(item?.url); }
+    catch { throw new Error('미디어 주소를 읽지 못함'); }
+    const isPhoto = item.kind === 'photo' && url.origin === 'https://pbs.twimg.com' &&
+      /^\/media\/[\w-]+$/.test(url.pathname) && url.searchParams.get('name') === 'orig' &&
+      /^(jpg|png|webp|gif)$/.test(item.extension);
+    const isVideo = item.kind === 'video' && url.origin === 'https://video.twimg.com' &&
+      /\.mp4$/i.test(url.pathname) && item.extension === 'mp4';
+    const isHls = item.kind === 'hls' && url.origin === 'https://video.twimg.com' &&
+      /^\/(?:ext_tw_video|amplify_video|tweet_video)\/[\w-]+\/.*\.m3u8$/i.test(url.pathname) &&
+      item.extension === 'mp4';
+    if ((!isPhoto && !isVideo && !isHls) || !Number.isInteger(item.index) || item.index < 1 || item.index > 4) {
+      throw new Error('지원하지 않는 미디어 주소');
+    }
+    let result;
+    try {
+      result = await chrome.runtime.sendNativeMessage('com.xphotosaver.video', {
+        id, index: item.index, url: url.href, kind: item.kind, extension: item.extension, folder: saveFolder, subfolder, post
+      });
+    } catch { throw new Error('저장 도우미 연결 실패'); }
+    if (!result?.saved) {
+      const messages = {
+        protected_playlist: '보호된 영상', cdn_error: '미디어 서버 오류',
+        invalid_folder: '저장 폴더에 접근할 수 없음', EACCES: '저장 폴더 쓰기 권한 없음',
+        EPERM: '저장 폴더 쓰기 권한 없음', ENOSPC: '저장 공간 부족',
+        conversion_failed: 'FFmpeg가 MP4를 만들지 못함', ENOENT: 'FFmpeg를 찾지 못함',
+        unsupported_address: '지원하지 않는 스트리밍 주소', invalid_playlist: '스트리밍 목록 형식 오류',
+        ABORT_ERR: '영상 저장 시간 초과'
+      };
+      throw new Error(messages[result?.error] || '파일 저장 실패');
+    }
+    return result;
+  }));
+  const failed = results.flatMap((result, index) => result.status === 'rejected' ? [index] : []);
+  const saved = media.length - failed.length;
+  const reason = results.find(result => result.status === 'rejected')?.reason?.message;
+  const detail = [saved && saved + '개 저장 완료' + (subfolder ? ' (' + subfolder + ' 폴더)' : ''),
+    failed.length && (reason || '저장 실패') + ' (' + failed.length + '개)'].filter(Boolean).join(' · ');
+  const names = results.flatMap(result => result.status === 'fulfilled' ? [result.value.name] : []);
+  return {saved, failed, detail, subfolder, names};
+}
+
+async function addPerson(name, names) {
+  if (!validFolderName(name)) throw new Error('폴더 이름으로 쓸 수 없는 해시태그');
+  const {saveFolder, personRules} = await chrome.storage.local.get(['saveFolder', 'personRules']);
+  const rules = personRules ?? defaultPersonRules;
+  if (!parsePersonRules(rules).some(rule => rule.folder === name)) {
+    await chrome.storage.local.set({personRules: (rules.trim() ? rules.trimEnd() + '\n' : '') + name + ':'});
+  }
+  let result;
+  try {
+    result = await chrome.runtime.sendNativeMessage('com.xphotosaver.video',
+      {action: 'move-saved', folder: saveFolder, subfolder: name, names});
+  } catch { throw new Error('저장 도우미 연결 실패'); }
+  if (result?.error) throw new Error('규칙은 추가했지만 파일을 옮기지 못함');
+  return {detail: name + ' 규칙 추가 · ' + result.moved + '개 옮김'};
+}
+
+if (typeof document === 'undefined') {
+  let selfTestPort;
+  chrome.tabs.onRemoved.addListener(tabId => {
+    chrome.storage.session.remove(['diagnostic-playback-' + tabId, 'diagnostic-report-' + tabId]).catch(() => {});
+  });
+  chrome.runtime.onMessage.addListener((message, sender, respond) => {
+    if (message?.type !== 'start-download-self-test' ||
+        sender.url !== chrome.runtime.getURL('popup.html')) return;
+    const {concurrency} = message;
+    if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8) {
+      respond({started: false});
+      return;
+    }
+    if (selfTestPort) {
+      respond({started: true});
+      return;
+    }
+    let finished = false;
+    let writes = Promise.resolve();
+    const update = value => {
+      writes = writes.then(() => chrome.storage.session.set({downloadSelfTest: value})).catch(() => {});
+    };
+    try {
+      const port = chrome.runtime.connectNative('com.xphotosaver.video');
+      selfTestPort = port;
+      update({state: 'running', jobs: []});
+      port.onMessage.addListener(event => {
+        if (event?.event === 'self-test-progress') {
+          update({state: 'running', jobs: event.jobs});
+        } else {
+          finished = true;
+          update({state: event?.verified ? 'passed' : 'failed', jobs: event?.jobs || []});
+        }
+      });
+      port.onDisconnect.addListener(() => {
+        if (chrome.runtime.lastError || !finished) {
+          if (!finished) update({state: 'disconnected', jobs: []});
+        }
+        if (selfTestPort === port) selfTestPort = undefined;
+      });
+      port.postMessage({action: 'download-self-test', concurrency});
+      respond({started: true});
+    } catch {
+      selfTestPort?.disconnect();
+      selfTestPort = undefined;
+      respond({started: false});
+    }
+  });
+  chrome.runtime.onMessage.addListener((message, sender, respond) => {
+    if (!['save-post-media', 'add-person'].includes(message?.type) || !sender.tab || sender.frameId !== 0 ||
+        !/^https:\/\/(?:www\.)?(?:x|twitter)\.com\//.test(sender.url || '')) return;
+    (message.type === 'add-person' ? addPerson(message.name, message.names)
+      : queuePostDownloads(message.id, message.media, message.post)).then(respond, error => respond({
+      error: true,
+      detail: error.message
+    }));
+    return true;
+  });
+  chrome.storage.local.setAccessLevel?.({accessLevel: 'TRUSTED_CONTEXTS'})?.catch(() => {});
+}

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>X 사진·영상 저장</title>
+  <link rel="stylesheet" href="popup.css">
+  <script src="photos.js" defer></script>
+  <script src="idols.js" defer></script>
+  <script src="naming.js" defer></script>
+  <script src="downloads.js" defer></script>
+  <script src="page-download.js" defer></script>
+  <script src="page-download-popup.js" defer></script>
+  <script src="popup.js" defer></script>
+  <script src="diagnostics-popup.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>X 사진·영상 저장</h1>
+    <p id="status" role="status">현재 게시물 확인 중…</p>
+    <button id="save" disabled>감지한 파일 저장</button>
+    <button id="rescan" disabled>다시 감지</button>
+    <button id="settings" type="button">저장 폴더 설정</button>
+    <button id="download-manager" type="button">다운로드 관리자</button>
+    <section id="page-download" hidden>
+      <label class="page-download-permission"><input id="page-download-permission" type="checkbox"> 이 영상을 저장할 권한이 있습니다.</label>
+      <button id="page-download-save" type="button" disabled>본편 다운로드</button>
+      <p id="page-download-status" role="status"></p>
+    </section>
+    <section id="diagnostics" hidden>
+      <button id="diagnose" type="button">본편 미디어 진단</button>
+      <p id="diagnostic-status" role="status"></p>
+      <dl id="diagnostic-result"></dl>
+      <button id="copy-diagnostic" type="button" hidden>진단 결과 복사</button>
+      <details id="download-test">
+        <summary>표준 HLS 다운로드 자체 검사</summary>
+        <label for="self-test-concurrency">동시 검사 수</label>
+        <input id="self-test-concurrency" type="number" value="3" min="1" max="8" required>
+        <button id="run-download-test" type="button">테스트 MP4 저장 및 검증</button>
+        <p id="download-test-status" role="status"></p>
+        <ul id="download-test-jobs"></ul>
+      </details>
+    </section>
+  </main>
+</body>
+</html>

@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "X 사진·영상 한 번에 저장",
+  "version": "1.9.1",
+  "description": "X 게시물의 사진과 영상을 원하는 폴더에 계정명과 게시글로 구분해 저장합니다.",
+  "permissions": ["activeTab", "scripting", "nativeMessaging", "storage", "notifications"],
+  "options_ui": {"page": "options.html", "open_in_tab": true},
+  "action": {"default_popup": "popup.html", "default_title": "X 사진·영상 한 번에 저장"},
+  "background": {"service_worker": "downloads.js"},
+  "content_scripts": [{
+    "matches": ["https://x.com/*", "https://www.x.com/*", "https://twitter.com/*", "https://www.twitter.com/*"],
+    "js": ["photos.js", "timeline.js"],
+    "css": ["timeline.css"]
+  }, {
+    "matches": ["https://av19t.com/etc_trn/*", "https://p.nnvivi.site/player.php*"],
+    "js": ["hls-diagnostics.js", "media-diagnostics.js"],
+    "all_frames": true,
+    "run_at": "document_start"
+  }]
+}
