@@ -25,6 +25,19 @@
     return null;
   }
 
+  // Post ids already in the save folder, read once per page and kept up to date as posts are saved.
+  let savedIdsPromise = null;
+  function loadSavedIds(refresh = false) {
+    if (!savedIdsPromise || refresh) {
+      savedIdsPromise = chrome.runtime.sendMessage({type: 'list-saved-ids'}).then(result => {
+        if (!Array.isArray(result?.ids)) throw new Error(result?.detail || '받은 파일 목록을 읽지 못함');
+        return new Set(result.ids);
+      });
+      savedIdsPromise.catch(() => { savedIdsPromise = null; });
+    }
+    return savedIdsPromise;
+  }
+
   function label(button, text) {
     button.textContent = text;
     button.setAttribute('aria-label', text);
@@ -41,6 +54,12 @@
       label(button, post.streaming ? '영상 재생 후 다시 확인' : '미디어 준비 중 · 다시 확인');
       return;
     }
+    const savedIds = await loadSavedIds().catch(() => null);
+    if (savedIds?.has(entry.id) && !entry.retry && !entry.saveAgain) {
+      entry.saveAgain = true;
+      label(button, '이미 받음 · 한 번 더 누르면 다시 저장');
+      return;
+    }
 
     button.disabled = true;
     label(button, '저장 중…');
@@ -52,6 +71,8 @@
         return;
       }
       if (!result) throw new Error('No download response');
+      entry.saveAgain = false;
+      if (result.saved) savedIds?.add(entry.id);
       entry.retry = result.failed.length ? result.failed.map(index => media[index]) : null;
       if (entry.retry) {
         label(button, result.detail + ' · 다시 시도');
@@ -127,6 +148,9 @@
       button.className = 'xps-timeline-save';
       const entry = {id, button, retry: null};
       label(button, post.media.length ? '미디어 저장' : '영상 저장 확인');
+      loadSavedIds().then(ids => {
+        if (ids.has(id) && !button.disabled && entries.get(article) === entry) label(button, '이미 받음');
+      }, () => {});
       button.addEventListener('click', event => {
         event.preventDefault();
         event.stopPropagation();
@@ -201,9 +225,7 @@
     showAuto();
     let savedIds;
     try {
-      const result = await chrome.runtime.sendMessage({type: 'list-saved-ids'});
-      if (!Array.isArray(result?.ids)) throw new Error(result?.detail || '받은 파일 목록을 읽지 못함');
-      savedIds = new Set(result.ids);
+      savedIds = await loadSavedIds(true);
     } catch (error) {
       stopAuto(error.message);
       return;

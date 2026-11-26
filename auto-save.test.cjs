@@ -101,3 +101,71 @@ test('auto mode stops at the requested count and ignores messages from web pages
   assert.deepEqual(saves, ['1']);
   assert.equal(state.reason, '1개 채움');
 });
+
+test('a post with no name goes to the folder most of its account\'s posts went to', async () => {
+  const {accountFolder, sortExisting, scanSaved} = require('./video-host.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xps-account-'));
+  const put = (folder, name) => {
+    fs.mkdirSync(path.join(dir, folder), {recursive: true});
+    fs.writeFileSync(path.join(dir, folder, name), '');
+  };
+  put('지수', '@JIS00YAAA___JISOO_사진01_2026-11-24_201.jpg');
+  put('지수', '@JIS00YAAA___JISOO_사진02_2026-11-24_201.jpg');
+  put('지수', '@JIS00YAAA___#jisoo_사진01_2026-11-22_202.jpg');
+  put('지수', '@onepost_지수_사진01_301.jpg');
+  put('카리나', '@mixed_카리나_사진01_401.jpg');
+  put('카리나', '@mixed_카리나_사진01_402.jpg');
+  put('윈터', '@mixed_윈터_사진01_403.jpg');
+  put('여러명', '@group_사진01_501.jpg');
+  put('여러명', '@group_사진01_502.jpg');
+  put('', '@JIS00YAAA___사진01_2026-11-25_203.jpg');
+  put('', '@onepost_사진01_302.jpg');
+
+  const files = await scanSaved(dir);
+  assert.equal(accountFolder(files, 'jis00yaaa'), '지수', 'two posts, all in one folder, case-insensitive');
+  assert.equal(accountFolder(files, 'onepost'), '', 'one post is not enough');
+  assert.equal(accountFolder(files, 'mixed'), '', '2 of 3 posts is under 80%');
+  assert.equal(accountFolder(files, 'group'), '', '여러명 does not count');
+
+  const result = await sortExisting(dir, '', false);
+  assert.deepEqual(result, {moved: 1, folders: {'지수': 1}});
+  assert.ok(fs.existsSync(path.join(dir, '지수', '@JIS00YAAA___사진01_2026-11-25_203.jpg')));
+  assert.ok(fs.existsSync(path.join(dir, '@onepost_사진01_302.jpg')));
+  fs.rmSync(dir, {recursive: true});
+});
+
+test('the post button says already saved, and saves again only on a second click', async () => {
+  const [article] = fakePage([{id: '7', media: true}]);
+  const buttons = [];
+  const saves = [];
+  const context = vm.createContext({
+    location: {pathname: '/fan', origin: 'https://x.com'}, Math, Promise, Set, Date, Array, Number,
+    setTimeout: fn => setImmediate(fn), requestAnimationFrame: () => 0,
+    PerformanceObserver: class { observe() {} }, MutationObserver: class { observe() {} },
+    window: {scrollBy() {}},
+    document: {body: {append() {}}, querySelectorAll: () => [article],
+      createElement: () => {
+        const element = {listeners: {}, setAttribute() {}, append() {}, after() {}, remove() {},
+          addEventListener(type, fn) { this.listeners[type] = fn; }};
+        buttons.push(element);
+        return element;
+      }},
+    extractPostMedia: id => ({id, streaming: false, naming: {}, media: [{index: 1, kind: 'photo'}]}),
+    chrome: {runtime: {id: 'ext', onMessage: {addListener() {}},
+      sendMessage: async message => message.type === 'list-saved-ids' ? {ids: ['7']}
+        : (saves.push(message.id), {saved: 1, failed: [], subfolder: '지수', names: []})}}
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'timeline.js'), 'utf8'), context);
+  const button = buttons[0];
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(button.textContent, '이미 받음');
+  const click = async () => {
+    button.listeners.click({isTrusted: true, preventDefault() {}, stopPropagation() {}});
+    for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  };
+  await click();
+  assert.deepEqual(saves, []);
+  assert.match(button.textContent, /한 번 더 누르면 다시 저장/);
+  await click();
+  assert.deepEqual(saves, ['7']);
+});

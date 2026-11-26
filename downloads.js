@@ -7,9 +7,12 @@ async function queuePostDownloads(id, media, post) {
   let saveFolder, personRules, useIdols;
   try { ({saveFolder, personRules, useIdols} = await chrome.storage.local.get(['saveFolder', 'personRules', 'useIdols'])); }
   catch { throw new Error('저장 폴더 설정을 읽지 못함'); }
-  let subfolder;
-  try { subfolder = personFolder(post, personRules ?? defaultPersonRules, useIdols !== false); }
-  catch { throw new Error('사람별 폴더 규칙이 올바르지 않음'); }
+  let subfolder, byAccount;
+  try {
+    const rules = personRules ?? defaultPersonRules;
+    subfolder = personFolder(post, rules, useIdols !== false);
+    byAccount = useIdols !== false || parsePersonRules(rules).length > 0;
+  } catch { throw new Error('사람별 폴더 규칙이 올바르지 않음'); }
 
   const results = await Promise.allSettled(media.map(async item => {
     let url;
@@ -29,7 +32,7 @@ async function queuePostDownloads(id, media, post) {
     let result;
     try {
       result = await chrome.runtime.sendNativeMessage('com.xphotosaver.video', {
-        id, index: item.index, url: url.href, kind: item.kind, extension: item.extension, folder: saveFolder, subfolder, post
+        id, index: item.index, url: url.href, kind: item.kind, extension: item.extension, folder: saveFolder, subfolder, byAccount, post
       });
     } catch { throw new Error('저장 도우미 연결 실패'); }
     if (!result?.saved) {
@@ -45,6 +48,8 @@ async function queuePostDownloads(id, media, post) {
     }
     return result;
   }));
+  // With no name in the post, the helper may still pick a folder from the account's earlier posts.
+  subfolder ||= results.find(result => result.status === 'fulfilled' && result.value.subfolder)?.value.subfolder || '';
   const failed = results.flatMap((result, index) => result.status === 'rejected' ? [index] : []);
   const saved = media.length - failed.length;
   const reason = results.find(result => result.status === 'rejected')?.reason?.message;

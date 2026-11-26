@@ -82,5 +82,5 @@ function personFolder(post, rulesText = defaultPersonRules, useIdols = true) {
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = {mediaBasename, defaultPersonRules, validFolderName, parsePersonRules, personFolder};
+  module.exports = {mediaBasename, defaultPersonRules, validFolderName, parsePersonRules, personFolder, multiplePeopleFolder};
 }
