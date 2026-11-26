@@ -2,6 +2,7 @@
   const postSelector = 'article, [data-testid="tweet"]';
   const quoteSelector = '[data-testid="quoteTweet"], [data-testid="card.wrapper"], [role="link"]';
   const entries = new WeakMap();
+  const mediaSelector = '[data-testid="tweetPhoto"], a[href*="/photo/"], video, [data-testid="videoPlayer"]';
   const resourceUrls = new Set();
   new PerformanceObserver(list => {
     for (const {name} of list.getEntries()) {
@@ -110,7 +111,7 @@
   function scan() {
     for (const article of document.querySelectorAll(postSelector)) {
       const current = entries.get(article);
-      if (!article.querySelector('[data-testid="tweetPhoto"], a[href*="/photo/"], video, [data-testid="videoPlayer"]')) {
+      if (!article.querySelector(mediaSelector)) {
         removeEntry(article);
         continue;
       }
@@ -136,6 +137,152 @@
       article.append(button);
     }
   }
+
+  // Auto mode: walks down the page from the current position and saves each post's media once,
+  // skipping posts whose files are already in the save folder.
+  const auto = {running: false, saved: 0, skipped: 0, failed: 0, reason: '', panel: null};
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const pause = (min, max) => sleep(min + Math.random() * (max - min));
+
+  function showAuto() {
+    if (!auto.panel) {
+      const panel = document.createElement('div');
+      panel.className = 'xps-auto';
+      panel.setAttribute('role', 'status');
+      panel.setAttribute('aria-live', 'polite');
+      const text = document.createElement('span');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'xps-timeline-save';
+      button.addEventListener('click', event => {
+        if (!event.isTrusted) return;
+        if (auto.running) {
+          stopAuto('직접 멈춤');
+        } else {
+          panel.remove();
+          auto.panel = null;
+        }
+      });
+      panel.append(text, button);
+      document.body.append(panel);
+      auto.panel = {text, button};
+    }
+    auto.panel.text.textContent = (auto.running ? '자동 저장 중' : '자동 저장 끝' + (auto.reason ? ' (' + auto.reason + ')' : '')) +
+      ' · 저장 ' + auto.saved + ' · 건너뜀 ' + auto.skipped + ' · 실패 ' + auto.failed;
+    auto.panel.button.textContent = auto.running ? '멈춤' : '닫기';
+  }
+
+  function stopAuto(reason) {
+    if (!auto.running) return;
+    auto.running = false;
+    auto.reason = reason;
+    showAuto();
+  }
+
+  // Streaming videos only reveal their playlist once played, so play them muted for a few seconds.
+  async function readyPost(article, id) {
+    let post = extractPostMedia(id, article, [...resourceUrls].reverse());
+    const end = Date.now() + 8000;
+    while (post.streaming && auto.running && Date.now() < end) {
+      for (const video of article.querySelectorAll('video')) {
+        video.muted = true;
+        if (video.paused) video.play().catch(() => {});
+      }
+      await sleep(500);
+      post = extractPostMedia(id, article, [...resourceUrls].reverse());
+    }
+    article.querySelectorAll('video').forEach(video => video.pause());
+    return post;
+  }
+
+  async function runAuto(limit) {
+    if (auto.running) return;
+    Object.assign(auto, {running: true, saved: 0, skipped: 0, failed: 0, reason: ''});
+    showAuto();
+    let savedIds;
+    try {
+      const result = await chrome.runtime.sendMessage({type: 'list-saved-ids'});
+      if (!Array.isArray(result?.ids)) throw new Error(result?.detail || '받은 파일 목록을 읽지 못함');
+      savedIds = new Set(result.ids);
+    } catch (error) {
+      stopAuto(error.message);
+      return;
+    }
+    const startPath = location.pathname;
+    const seen = new Set();
+    let idle = 0;
+    while (auto.running) {
+      if (location.pathname !== startPath) {
+        stopAuto('다른 페이지로 이동함');
+        break;
+      }
+      const article = [...document.querySelectorAll(postSelector)].find(candidate => {
+        const id = candidate.getBoundingClientRect().bottom >= 0 && readPostId(candidate);
+        return id && !seen.has(id);
+      });
+      if (!article) {
+        if (++idle > 6) {
+          stopAuto('더 나오는 게시물 없음');
+          break;
+        }
+        window.scrollBy({top: innerHeight * 0.8, behavior: 'smooth'});
+        await pause(1500, 2500);
+        continue;
+      }
+      idle = 0;
+      const id = readPostId(article);
+      seen.add(id);
+      if (!article.querySelector(mediaSelector)) continue;
+      if (savedIds.has(id)) {
+        auto.skipped++;
+        showAuto();
+        continue;
+      }
+      article.scrollIntoView({block: 'center', behavior: 'smooth'});
+      await pause(700, 1200);
+      if (!auto.running) break;
+      if (!article.isConnected || readPostId(article) !== id) {
+        seen.delete(id); // X recycled this element while scrolling; look for the post again
+        continue;
+      }
+      const post = await readyPost(article, id);
+      if (!post.media?.length) {
+        auto.failed++;
+        showAuto();
+        continue;
+      }
+      try {
+        const result = await chrome.runtime.sendMessage({type: 'save-post-media', id, media: post.media, post: post.naming});
+        if (result?.saved) savedIds.add(id);
+        if (result?.saved && !result.failed.length && !post.streaming) auto.saved++;
+        else auto.failed++;
+      } catch (error) {
+        auto.failed++;
+        if (/context invalidated|receiving end does not exist/i.test(error.message)) {
+          stopAuto('확장 연결 끊김 · X 탭 새로고침');
+          break;
+        }
+      }
+      showAuto();
+      if (auto.saved >= limit) {
+        stopAuto(limit + '개 채움');
+        break;
+      }
+      await pause(1200, 2500);
+    }
+  }
+
+  chrome.runtime.onMessage.addListener((message, sender, respond) => {
+    if (sender.id !== chrome.runtime.id || sender.tab) return;
+    if (message?.type === 'auto-start' && Number.isInteger(message.limit) && message.limit >= 1 && message.limit <= 1000) {
+      runAuto(message.limit);
+    } else if (message?.type === 'auto-stop') {
+      stopAuto('직접 멈춤');
+    } else if (message?.type !== 'auto-status') {
+      return;
+    }
+    respond({running: auto.running, saved: auto.saved, skipped: auto.skipped, failed: auto.failed, reason: auto.reason});
+  });
 
   let frame = 0;
   new MutationObserver(() => {

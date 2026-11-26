@@ -67,3 +67,46 @@ save.onclick = async () => {
 };
 rescan.onclick = inspectTab;
 inspectTab();
+
+async function setupAuto() {
+  const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
+  if (tab?.id == null || !/^https:\/\/(?:www\.)?(?:x|twitter)\.com\//.test(tab.url || '')) return;
+  const section = document.querySelector('#auto');
+  const limit = document.querySelector('#auto-limit');
+  const toggle = document.querySelector('#auto-toggle');
+  const autoStatus = document.querySelector('#auto-status');
+  section.hidden = false;
+  let running = false;
+  const show = state => {
+    running = !!state?.running;
+    toggle.textContent = running ? '자동 저장 멈춤' : '자동 저장 시작';
+    if (running || state?.reason) {
+      autoStatus.textContent = (running ? '진행 중' : '끝: ' + state.reason) +
+        ' · 저장 ' + state.saved + ' · 건너뜀 ' + state.skipped + ' · 실패 ' + state.failed;
+    }
+  };
+  const send = async message => {
+    try {
+      show(await chrome.tabs.sendMessage(tab.id, message));
+      return true;
+    } catch {
+      autoStatus.textContent = 'X 탭을 새로고침한 뒤 다시 열어 주세요.';
+      toggle.disabled = true;
+      return false;
+    }
+  };
+  await send({type: 'auto-status'});
+  toggle.onclick = async () => {
+    if (running) {
+      await send({type: 'auto-stop'});
+      return;
+    }
+    const count = Number(limit.value);
+    if (!Number.isInteger(count) || count < 1 || count > 1000) {
+      autoStatus.textContent = '1부터 1000 사이의 숫자로 적어 주세요.';
+      return;
+    }
+    if (await send({type: 'auto-start', limit: count})) window.close();
+  };
+}
+setupAuto();

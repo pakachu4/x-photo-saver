@@ -70,6 +70,16 @@ async function addPerson(name, names) {
   return {detail: name + ' 규칙 추가 · ' + result.moved + '개 옮김'};
 }
 
+async function listSavedIds() {
+  const {saveFolder} = await chrome.storage.local.get('saveFolder');
+  let result;
+  try {
+    result = await chrome.runtime.sendNativeMessage('com.xphotosaver.video', {action: 'list-saved-ids', folder: saveFolder});
+  } catch { throw new Error('저장 도우미 연결 실패'); }
+  if (!Array.isArray(result?.ids)) throw new Error('받은 파일 목록을 읽지 못함');
+  return {ids: result.ids};
+}
+
 if (typeof document === 'undefined') {
   let selfTestPort;
   chrome.tabs.onRemoved.addListener(tabId => {
@@ -119,9 +129,10 @@ if (typeof document === 'undefined') {
     }
   });
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
-    if (!['save-post-media', 'add-person'].includes(message?.type) || !sender.tab || sender.frameId !== 0 ||
-        !/^https:\/\/(?:www\.)?(?:x|twitter)\.com\//.test(sender.url || '')) return;
+    if (!['save-post-media', 'add-person', 'list-saved-ids'].includes(message?.type) || !sender.tab ||
+        sender.frameId !== 0 || !/^https:\/\/(?:www\.)?(?:x|twitter)\.com\//.test(sender.url || '')) return;
     (message.type === 'add-person' ? addPerson(message.name, message.names)
+      : message.type === 'list-saved-ids' ? listSavedIds()
       : queuePostDownloads(message.id, message.media, message.post)).then(respond, error => respond({
       error: true,
       detail: error.message

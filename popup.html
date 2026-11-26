@@ -20,6 +20,12 @@
     <p id="status" role="status">현재 게시물 확인 중…</p>
     <button id="save" disabled>감지한 파일 저장</button>
     <button id="rescan" disabled>다시 감지</button>
+    <section id="auto" hidden>
+      <label for="auto-limit">자동 저장: 새로 받을 게시물 수</label>
+      <input id="auto-limit" type="number" value="100" min="1" max="1000" required>
+      <button id="auto-toggle" type="button">자동 저장 시작</button>
+      <p id="auto-status" role="status">지금 보는 위치부터 내려가며 저장하고, 이미 받은 게시물은 건너뜁니다.</p>
+    </section>
     <button id="settings" type="button">저장 폴더 설정</button>
     <button id="download-manager" type="button">다운로드 관리자</button>
     <section id="page-download" hidden>

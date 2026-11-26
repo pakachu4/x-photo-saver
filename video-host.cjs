@@ -104,6 +104,24 @@ async function moveSavedFiles(folder, names, subfolder) {
   return {moved};
 }
 
+// Post ids of files already saved in the folder and its person subfolders (one level deep).
+async function listSavedIds(folder) {
+  const ids = new Set();
+  const read = dir => fs.readdir(dir, {withFileTypes: true}).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  for (const entry of await read(folder)) {
+    const names = entry.isDirectory()
+      ? (await read(path.join(folder, entry.name))).filter(child => child.isFile()).map(child => child.name)
+      : [entry.name];
+    for (const name of names) {
+      if (savedMatch(name)) ids.add(/_(\d{1,24})(?: \(\d+\))?\.\w+$/.exec(name)[1]);
+    }
+  }
+  return {ids: [...ids]};
+}
+
 async function sortExisting(folder, rulesText, useIdols = true) {
   try { parsePersonRules(rulesText); }
   catch { throw new Error('invalid_rules'); }
@@ -344,8 +362,9 @@ if (require.main === module) {
         return {ready: true};
       }
       if (request.action === 'choose-folder') return chooseFolder();
-      if (request.action === 'sort-existing' || request.action === 'move-saved') {
+      if (['sort-existing', 'move-saved', 'list-saved-ids'].includes(request.action)) {
         const base = request.folder ? await checkedFolder(request.folder) : defaultDestination;
+        if (request.action === 'list-saved-ids') return listSavedIds(base);
         return request.action === 'move-saved' ? moveSavedFiles(base, request.names, request.subfolder)
           : sortExisting(base, request.rules, request.useIdols !== false);
       }
@@ -359,4 +378,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = {saveVideo, saveDirect, rewritePlaylist, sortExisting, moveSavedFiles};
+module.exports = {saveVideo, saveDirect, rewritePlaylist, sortExisting, moveSavedFiles, listSavedIds};
