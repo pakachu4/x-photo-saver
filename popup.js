@@ -83,7 +83,8 @@ async function setupAuto() {
     if (running || state?.reason) {
       autoStatus.textContent = (running ? '진행 중' : '끝: ' + state.reason) +
         ' · 저장 ' + state.saved + ' · 건너뜀 ' + state.skipped +
-        (state.onlyKnown ? ' · 모르는 사람 ' + state.unknown : '') + ' · 실패 ' + state.failed;
+        (state.onlyKnown ? ' · 모르는 사람 ' + state.unknown : '') + (state.ads ? ' · 광고 ' + state.ads : '') +
+        ' · 실패 ' + state.failed;
     }
   };
   const send = async message => {

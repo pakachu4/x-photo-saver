@@ -164,7 +164,14 @@
 
   // Auto mode: walks down the page from the current position and saves each post's media once,
   // skipping posts whose files are already in the save folder.
-  const auto = {running: false, saved: 0, skipped: 0, unknown: 0, failed: 0, onlyKnown: false, reason: '', panel: null};
+  const auto = {running: false, saved: 0, skipped: 0, unknown: 0, ads: 0, failed: 0, onlyKnown: false, reason: '', panel: null};
+
+  // Promoted posts: X wraps them in a placement tracker and labels them "Ad" / "광고" outside the post text.
+  // shortcut: label text and test id are X's current markup, not an API; recheck if ads start getting saved.
+  function isAd(article) {
+    return !!article.closest('[data-testid="placementTracking"]') || [...article.querySelectorAll('span')].some(span =>
+      /^(?:Ad|Promoted|광고|프로모션)$/.test(span.textContent.trim()) && !span.closest('[data-testid="tweetText"]'));
+  }
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   const pause = (min, max) => sleep(min + Math.random() * (max - min));
 
@@ -193,6 +200,7 @@
     }
     auto.panel.text.textContent = (auto.running ? '자동 저장 중' : '자동 저장 끝' + (auto.reason ? ' (' + auto.reason + ')' : '')) +
       ' · 저장 ' + auto.saved + ' · 건너뜀 ' + auto.skipped + (auto.onlyKnown ? ' · 모르는 사람 ' + auto.unknown : '') +
+      (auto.ads ? ' · 광고 ' + auto.ads : '') +
       ' · 실패 ' + auto.failed;
     auto.panel.button.textContent = auto.running ? '멈춤' : '닫기';
   }
@@ -222,7 +230,7 @@
 
   async function runAuto(limit, onlyKnown) {
     if (auto.running) return;
-    Object.assign(auto, {running: true, saved: 0, skipped: 0, unknown: 0, failed: 0, onlyKnown, reason: ''});
+    Object.assign(auto, {running: true, saved: 0, skipped: 0, unknown: 0, ads: 0, failed: 0, onlyKnown, reason: ''});
     showAuto();
     let savedIds;
     try {
@@ -256,6 +264,11 @@
       const id = readPostId(article);
       seen.add(id);
       if (!article.querySelector(mediaSelector)) continue;
+      if (isAd(article)) {
+        auto.ads++;
+        showAuto();
+        continue;
+      }
       if (savedIds.has(id)) {
         auto.skipped++;
         showAuto();
@@ -305,7 +318,7 @@
     } else if (message?.type !== 'auto-status') {
       return;
     }
-    respond({running: auto.running, saved: auto.saved, skipped: auto.skipped, unknown: auto.unknown,
+    respond({running: auto.running, saved: auto.saved, skipped: auto.skipped, unknown: auto.unknown, ads: auto.ads,
       onlyKnown: auto.onlyKnown, failed: auto.failed, reason: auto.reason});
   });
 
