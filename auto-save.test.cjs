@@ -22,11 +22,13 @@ test('saved post ids come from the folder and one level of person folders only',
 
 // A minimal X page: articles with a permalink <time>, media, and a viewport position.
 function fakePage(posts) {
-  const article = ({id, media}) => {
+  const article = ({id, media, ad}) => {
     const link = {pathname: '/fan/status/' + id, origin: 'https://x.com', parentElement: {closest: () => null}};
     const self = {
       id, media, isConnected: true,
-      querySelectorAll: selector => selector === 'time' ? [{closest: s => s === 'a[href]' ? link : self}] : [],
+      querySelectorAll: selector => selector === 'time' ? [{closest: s => s === 'a[href]' ? link : self}]
+        : selector === 'span' && ad ? [{textContent: ' 광고 ', closest: () => null}] : [],
+      closest: () => null,
       querySelector: () => media ? {} : null,
       getBoundingClientRect: () => ({bottom: 100}),
       scrollIntoView() {}, append() {}
@@ -198,4 +200,30 @@ test('with only known people, unidentified posts are counted and not saved', asy
   }
   assert.ok(sent.every(message => message.onlyKnown === true));
   assert.deepEqual({saved: state.saved, unknown: state.unknown, failed: state.failed}, {saved: 1, unknown: 1, failed: 0});
+});
+
+test('auto mode skips promoted posts without saving them', async () => {
+  const articles = fakePage([{id: '1', media: true, ad: true}, {id: '2', media: true}]);
+  let listener;
+  const saves = [];
+  const context = vm.createContext({
+    location: {pathname: '/home', origin: 'https://x.com'}, innerHeight: 800, Math, Promise, Set, Date, Array, Number,
+    setTimeout: fn => setImmediate(fn), requestAnimationFrame: () => 0,
+    PerformanceObserver: class { observe() {} }, MutationObserver: class { observe() {} },
+    window: {scrollBy() {}},
+    document: {body: {append() {}}, querySelectorAll: () => articles,
+      createElement: () => ({setAttribute() {}, addEventListener() {}, append() {}, after() {}, remove() {}})},
+    extractPostMedia: id => ({id, streaming: false, naming: {}, media: [{index: 1, kind: 'photo'}]}),
+    chrome: {runtime: {id: 'ext', onMessage: {addListener: fn => { listener = fn; }},
+      sendMessage: async message => message.type === 'list-saved-ids' ? {ids: []} : (saves.push(message.id), {saved: 1, failed: []})}}
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'timeline.js'), 'utf8'), context);
+  let state;
+  listener({type: 'auto-start', limit: 10}, {id: 'ext'}, value => { state = value; });
+  for (let i = 0; i < 200 && state.running; i++) {
+    await new Promise(resolve => setImmediate(resolve));
+    listener({type: 'auto-status'}, {id: 'ext'}, value => { state = value; });
+  }
+  assert.deepEqual(saves, ['2']);
+  assert.equal(state.ads, 1);
 });
