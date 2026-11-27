@@ -92,7 +92,10 @@ sortButton.onclick = async () => {
 };
 const useIdolsBox = document.querySelector('#use-idols');
 useIdolsBox.onchange = () => chrome.storage.local.set({useIdols: useIdolsBox.checked});
-chrome.storage.local.get(['personRules', 'useIdols']).then(({personRules, useIdols}) => {
+const useFacesBox = document.querySelector('#use-faces');
+useFacesBox.onchange = () => chrome.storage.local.set({useFaces: useFacesBox.checked});
+chrome.storage.local.get(['personRules', 'useIdols', 'useFaces']).then(({personRules, useIdols, useFaces}) => {
+  useFacesBox.checked = useFaces !== false;
   rules.value = personRules ?? defaultPersonRules;
   useIdolsBox.checked = useIdols !== false;
 });

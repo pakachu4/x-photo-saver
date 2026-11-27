@@ -4,9 +4,12 @@ async function queuePostDownloads(id, media, post, onlyKnown = false) {
   if (typeof id !== 'string' || !/^\d{1,24}$/.test(id) || !Array.isArray(media) || !media.length || media.length > 8) {
     throw new Error('저장할 파일 목록이 올바르지 않음');
   }
-  let saveFolder, personRules, useIdols;
-  try { ({saveFolder, personRules, useIdols} = await chrome.storage.local.get(['saveFolder', 'personRules', 'useIdols'])); }
-  catch { throw new Error('저장 폴더 설정을 읽지 못함'); }
+  let saveFolder, personRules, useIdols, useFaces;
+  try {
+    ({saveFolder, personRules, useIdols, useFaces} =
+      await chrome.storage.local.get(['saveFolder', 'personRules', 'useIdols', 'useFaces']));
+  } catch { throw new Error('저장 폴더 설정을 읽지 못함'); }
+  const faces = useFaces !== false;
   let subfolder, byAccount;
   try {
     const rules = personRules ?? defaultPersonRules;
@@ -32,7 +35,9 @@ async function queuePostDownloads(id, media, post, onlyKnown = false) {
     let result;
     try {
       result = await chrome.runtime.sendNativeMessage('com.xphotosaver.video', {
-        id, index: item.index, url: url.href, kind: item.kind, extension: item.extension, folder: saveFolder, subfolder, byAccount, onlyKnown: onlyKnown === true, post
+        id, index: item.index, url: url.href, kind: item.kind, extension: item.extension, folder: saveFolder, subfolder, byAccount,
+        // With face sorting on, an unnamed post is saved first so its faces can be checked.
+        onlyKnown: onlyKnown === true && !faces, post
       });
     } catch { throw new Error('저장 도우미 연결 실패'); }
     if (!result?.saved) {
@@ -58,9 +63,23 @@ async function queuePostDownloads(id, media, post, onlyKnown = false) {
   const failed = results.flatMap((result, index) => result.status === 'rejected' ? [index] : []);
   const saved = media.length - failed.length;
   const reason = results.find(result => result.status === 'rejected')?.reason?.message;
-  const detail = [saved && saved + '개 저장 완료' + (subfolder ? ' (' + subfolder + ' 폴더)' : ''),
-    failed.length && (reason || '저장 실패') + ' (' + failed.length + '개)'].filter(Boolean).join(' · ');
   const names = results.flatMap(result => result.status === 'fulfilled' ? [result.value.name] : []);
+  let byFace = false;
+  if (!subfolder && names.length && faces) {
+    try {
+      const sorted = await chrome.runtime.sendNativeMessage('com.xphotosaver.video',
+        {action: 'face-sort', folder: saveFolder, names});
+      if (sorted?.subfolder) [subfolder, byFace] = [sorted.subfolder, true];
+    } catch {}
+  }
+  if (!subfolder && names.length && onlyKnown === true && faces) {
+    try {
+      await chrome.runtime.sendNativeMessage('com.xphotosaver.video', {action: 'discard-saved', folder: saveFolder, names});
+      return {saved: 0, failed: [], skipped: true, detail: '사람을 알 수 없어 건너뜀', subfolder: '', names: []};
+    } catch {}
+  }
+  const detail = [saved && saved + '개 저장 완료' + (subfolder ? ' (' + subfolder + ' 폴더' + (byFace ? ' · 얼굴' : '') + ')' : ''),
+    failed.length && (reason || '저장 실패') + ' (' + failed.length + '개)'].filter(Boolean).join(' · ');
   return {saved, failed, detail, subfolder, names};
 }
 

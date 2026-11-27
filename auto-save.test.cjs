@@ -227,3 +227,28 @@ test('auto mode skips promoted posts without saving them', async () => {
   assert.deepEqual(saves, ['2']);
   assert.equal(state.ads, 1);
 });
+
+test('face sorting moves one post into the folder its faces pick, and discards only saved names', async () => {
+  const {faceSortSaved, discardSaved} = require('./video-host.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xps-face-'));
+  const names = ['@fan_사진01_901.jpg', '@fan_사진02_901.jpg'];
+  for (const name of names) fs.writeFileSync(path.join(dir, name), name);
+  let asked;
+  const result = await faceSortSaved(dir, names, async (base, files) => { asked = files; return {folder: '카리나'}; });
+  assert.deepEqual(asked, names);
+  assert.deepEqual(result, {subfolder: '카리나', moved: 2});
+  assert.ok(names.every(name => fs.existsSync(path.join(dir, '카리나', name))));
+
+  fs.writeFileSync(path.join(dir, '@fan_사진01_902.jpg'), '');
+  assert.deepEqual(await faceSortSaved(dir, ['@fan_사진01_902.jpg'], async () => ({folder: null})), {subfolder: ''});
+  assert.deepEqual(await faceSortSaved(dir, ['@fan_사진01_902.jpg'], async () => ({folder: '..'})), {subfolder: ''});
+  assert.deepEqual(await faceSortSaved(dir, ['@fan_사진01_902.jpg'], async () => null), {subfolder: '', unavailable: true});
+  assert.ok(fs.existsSync(path.join(dir, '@fan_사진01_902.jpg')));
+  await assert.rejects(faceSortSaved(dir, ['..\@fan_사진01_1.jpg'], async () => ({folder: '카리나'})), /invalid_request/);
+
+  fs.writeFileSync(path.join(dir, 'keep me.jpg'), '');
+  assert.deepEqual(await discardSaved(dir, ['@fan_사진01_902.jpg', '@fan_사진01_903.jpg']), {discarded: 1});
+  await assert.rejects(discardSaved(dir, ['keep me.jpg']), /invalid_request/);
+  assert.ok(fs.existsSync(path.join(dir, 'keep me.jpg')));
+  fs.rmSync(dir, {recursive: true});
+});

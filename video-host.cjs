@@ -155,6 +155,51 @@ function accountFromName(files, name) {
   return '';
 }
 
+function checkedSavedNames(names) {
+  if (!Array.isArray(names) || !names.length || names.length > 8 || !names.every(savedMatch)) {
+    throw new Error('invalid_request');
+  }
+  return names;
+}
+
+// Runs face/face_sort.py with the Python that has OpenCV (XPS_FACE_PYTHON); null when it is not set up or fails.
+async function runFaceClassifier(base, names) {
+  const python = process.env.XPS_FACE_PYTHON;
+  if (!python) return null;
+  try {
+    const {stdout} = await promisify(execFile)(python,
+      [path.join(__dirname, 'face', 'face_sort.py'), 'classify', base, ...names],
+      {windowsHide: true, timeout: 180000, maxBuffer: 1 << 20, env: {...process.env, PYTHONIOENCODING: 'utf-8'}});
+    return JSON.parse(stdout.trim().split(/\r?\n/).pop());
+  } catch {
+    return null;
+  }
+}
+
+// One post's just-saved files: let the faces pick a person folder and move them there.
+async function faceSortSaved(base, names, classify = runFaceClassifier) {
+  checkedSavedNames(names);
+  const result = await classify(base, names);
+  if (!result) return {subfolder: '', unavailable: true};
+  if (typeof result.folder !== 'string' || !validFolderName(result.folder)) return {subfolder: ''};
+  const {moved} = await moveSavedFiles(base, names, result.folder);
+  return {subfolder: result.folder, moved};
+}
+
+// Removes files this extension just saved (an unidentified post under "only known people").
+async function discardSaved(base, names) {
+  let discarded = 0;
+  for (const name of checkedSavedNames(names)) {
+    try {
+      await fs.rm(path.join(base, name));
+      discarded++;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  return {discarded};
+}
+
 async function sortExisting(folder, rulesText, useIdols = true) {
   try { parsePersonRules(rulesText); }
   catch { throw new Error('invalid_rules'); }
@@ -396,9 +441,11 @@ if (require.main === module) {
         return {ready: true};
       }
       if (request.action === 'choose-folder') return chooseFolder();
-      if (['sort-existing', 'move-saved', 'list-saved-ids'].includes(request.action)) {
+      if (['sort-existing', 'move-saved', 'list-saved-ids', 'face-sort', 'discard-saved'].includes(request.action)) {
         const base = request.folder ? await checkedFolder(request.folder) : defaultDestination;
         if (request.action === 'list-saved-ids') return listSavedIds(base);
+        if (request.action === 'face-sort') return faceSortSaved(base, request.names);
+        if (request.action === 'discard-saved') return discardSaved(base, request.names);
         return request.action === 'move-saved' ? moveSavedFiles(base, request.names, request.subfolder)
           : sortExisting(base, request.rules, request.useIdols !== false);
       }
@@ -417,4 +464,5 @@ if (require.main === module) {
   }
 }
 
-module.exports = {saveVideo, saveDirect, rewritePlaylist, sortExisting, moveSavedFiles, listSavedIds, accountFolder, scanSaved};
+module.exports = {saveVideo, saveDirect, rewritePlaylist, sortExisting, moveSavedFiles, listSavedIds, accountFolder, scanSaved,
+  faceSortSaved, discardSaved};

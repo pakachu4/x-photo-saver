@@ -24,6 +24,7 @@
     <h2><label for="rules">사람별 폴더</label></h2>
     <p id="rules-help">한 줄에 한 사람씩 <code>폴더이름: 단어, 단어</code> 형식으로 적습니다. 계정명이나 게시글에 단어가 있으면 저장 폴더 안의 그 이름 폴더에 저장합니다. 여러 사람이 걸리면 <code>여러명</code> 폴더, 아무도 없으면 저장 폴더에 바로 저장합니다. 직접 적은 규칙과 아이돌 이름 목록에서 함께 찾습니다. "받아 둔 파일 정리"는 저장된 규칙으로 저장 폴더에 이미 있는 이 확장의 파일만 옮깁니다(파일 이름 속 계정명과 글 앞 32자 기준).</p>
     <label class="check"><input type="checkbox" id="use-idols"> 아이돌 이름 목록도 사용 (주요 걸그룹 멤버를 규칙 없이 자동으로 나눔)</label>
+    <label class="check"><input type="checkbox" id="use-faces"> 이름이 없으면 얼굴로 분류 (이 PC의 얼굴 인식 도구로, 사람 폴더에 10장 이상 있는 사람만)</label>
     <textarea id="rules" rows="8" spellcheck="false" aria-describedby="rules-help"></textarea>
     <div class="options-actions">
       <button type="button" id="save-rules">규칙 저장</button>
