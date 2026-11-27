@@ -31,3 +31,7 @@ button:focus-visible { outline: 2px solid #29a58f; outline-offset: 3px; }
 #page-download { margin-top: 14px; }
 .page-download-permission { display: flex; gap: 6px; align-items: flex-start; margin-bottom: 8px; }
 #page-download-status { min-height: 0; }
+#auto { margin-top: 12px; }
+#auto-limit { width: 5rem; margin: 6px 0 8px 6px; font: inherit; }
+#auto-status { min-height: 0; }
+.auto-known { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; }

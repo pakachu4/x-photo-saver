@@ -1,15 +1,18 @@
 if (typeof importScripts === 'function') importScripts('idols.js', 'naming.js', 'manager-background.js');
 
-async function queuePostDownloads(id, media, post) {
+async function queuePostDownloads(id, media, post, onlyKnown = false) {
   if (typeof id !== 'string' || !/^\d{1,24}$/.test(id) || !Array.isArray(media) || !media.length || media.length > 8) {
     throw new Error('저장할 파일 목록이 올바르지 않음');
   }
   let saveFolder, personRules, useIdols;
   try { ({saveFolder, personRules, useIdols} = await chrome.storage.local.get(['saveFolder', 'personRules', 'useIdols'])); }
   catch { throw new Error('저장 폴더 설정을 읽지 못함'); }
-  let subfolder;
-  try { subfolder = personFolder(post, personRules ?? defaultPersonRules, useIdols !== false); }
-  catch { throw new Error('사람별 폴더 규칙이 올바르지 않음'); }
+  let subfolder, byAccount;
+  try {
+    const rules = personRules ?? defaultPersonRules;
+    subfolder = personFolder(post, rules, useIdols !== false);
+    byAccount = useIdols !== false || parsePersonRules(rules).length > 0;
+  } catch { throw new Error('사람별 폴더 규칙이 올바르지 않음'); }
 
   const results = await Promise.allSettled(media.map(async item => {
     let url;
@@ -29,10 +32,11 @@ async function queuePostDownloads(id, media, post) {
     let result;
     try {
       result = await chrome.runtime.sendNativeMessage('com.xphotosaver.video', {
-        id, index: item.index, url: url.href, kind: item.kind, extension: item.extension, folder: saveFolder, subfolder, post
+        id, index: item.index, url: url.href, kind: item.kind, extension: item.extension, folder: saveFolder, subfolder, byAccount, onlyKnown: onlyKnown === true, post
       });
     } catch { throw new Error('저장 도우미 연결 실패'); }
     if (!result?.saved) {
+      if (result?.error === 'unknown_person') throw Object.assign(new Error('사람을 알 수 없어 건너뜀'), {unknown: true});
       const messages = {
         protected_playlist: '보호된 영상', cdn_error: '미디어 서버 오류',
         invalid_folder: '저장 폴더에 접근할 수 없음', EACCES: '저장 폴더 쓰기 권한 없음',
@@ -45,6 +49,12 @@ async function queuePostDownloads(id, media, post) {
     }
     return result;
   }));
+  // With no name in the post, the helper may still pick a folder from the account's earlier posts.
+  subfolder ||= results.find(result => result.status === 'fulfilled' && result.value.subfolder)?.value.subfolder || '';
+  // "Only known people": the helper refused every file because nobody could be identified.
+  if (results.every(result => result.status === 'rejected' && result.reason?.unknown)) {
+    return {saved: 0, failed: [], skipped: true, detail: '사람을 알 수 없어 건너뜀', subfolder: '', names: []};
+  }
   const failed = results.flatMap((result, index) => result.status === 'rejected' ? [index] : []);
   const saved = media.length - failed.length;
   const reason = results.find(result => result.status === 'rejected')?.reason?.message;
@@ -68,6 +78,16 @@ async function addPerson(name, names) {
   } catch { throw new Error('저장 도우미 연결 실패'); }
   if (result?.error) throw new Error('규칙은 추가했지만 파일을 옮기지 못함');
   return {detail: name + ' 규칙 추가 · ' + result.moved + '개 옮김'};
+}
+
+async function listSavedIds() {
+  const {saveFolder} = await chrome.storage.local.get('saveFolder');
+  let result;
+  try {
+    result = await chrome.runtime.sendNativeMessage('com.xphotosaver.video', {action: 'list-saved-ids', folder: saveFolder});
+  } catch { throw new Error('저장 도우미 연결 실패'); }
+  if (!Array.isArray(result?.ids)) throw new Error('받은 파일 목록을 읽지 못함');
+  return {ids: result.ids};
 }
 
 if (typeof document === 'undefined') {
@@ -119,10 +139,11 @@ if (typeof document === 'undefined') {
     }
   });
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
-    if (!['save-post-media', 'add-person'].includes(message?.type) || !sender.tab || sender.frameId !== 0 ||
-        !/^https:\/\/(?:www\.)?(?:x|twitter)\.com\//.test(sender.url || '')) return;
+    if (!['save-post-media', 'add-person', 'list-saved-ids'].includes(message?.type) || !sender.tab ||
+        sender.frameId !== 0 || !/^https:\/\/(?:www\.)?(?:x|twitter)\.com\//.test(sender.url || '')) return;
     (message.type === 'add-person' ? addPerson(message.name, message.names)
-      : queuePostDownloads(message.id, message.media, message.post)).then(respond, error => respond({
+      : message.type === 'list-saved-ids' ? listSavedIds()
+      : queuePostDownloads(message.id, message.media, message.post, message.onlyKnown)).then(respond, error => respond({
       error: true,
       detail: error.message
     }));

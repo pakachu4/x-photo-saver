@@ -25,6 +25,17 @@ for (const [text, folder] of [
   ['가을 하늘 예쁘다', ''], ['뭐하니 오늘', ''], ['#NewJeans 하니', '하니'], ['에스파 윈터', '윈터'],
   ["I've been", ''], ['#IVE 레이', '레이'], ['#TWICE 채영', '채영'], ['미나리 먹음', ''], ['jisoo와 제니', '여러명']
 ]) assert.strictEqual(idol(text), folder, text);
+// Names glued inside account names, and posts that only name a group.
+const byHandle = (handle, text = '') => personFolder({handle, text}, '');
+assert.strictEqual(byHandle('CRIMSONJISOO'), '지수');
+assert.strictEqual(byHandle('jihyopaerk'), '지효');
+assert.strictEqual(byHandle('roseannepics'), '로제');
+assert.strictEqual(byHandle('meovvrated', '오늘 완전 아름답다'), '미야오');
+assert.strictEqual(byHandle('fan', 'woah aespa'), '에스파');
+assert.strictEqual(byHandle('fan', '#BLACKPINK #aespa'), '여러명');
+assert.strictEqual(byHandle('theitzypics'), 'ITZY');
+assert.strictEqual(byHandle('BarackObama', 'Ahead of the holiday'), '');
+assert.strictEqual(byHandle('joy_x', ''), '', 'short Latin words do not match inside handles');
 console.log('ok');
 
 // sortExisting moves only files this extension named, without overwriting.

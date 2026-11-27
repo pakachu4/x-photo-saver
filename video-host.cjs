@@ -8,7 +8,7 @@ const path = require('node:path');
 const {Readable} = require('node:stream');
 const {pipeline} = require('node:stream/promises');
 const {promisify} = require('node:util');
-const {mediaBasename, validFolderName, parsePersonRules, personFolder} = require('./naming.js');
+const {mediaBasename, validFolderName, parsePersonRules, personFolder, multiplePeopleFolder} = require('./naming.js');
 
 const cdn = 'https://video.twimg.com';
 const mediaPath = /^\/(?:ext_tw_video|amplify_video|tweet_video)\/[\w-]+\//;
@@ -104,16 +104,68 @@ async function moveSavedFiles(folder, names, subfolder) {
   return {moved};
 }
 
+// This extension's files in the folder (subfolder '') and its person subfolders (one level deep).
+async function scanSaved(folder) {
+  const read = dir => fs.readdir(dir, {withFileTypes: true}).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  const files = [];
+  for (const entry of await read(folder)) {
+    const children = entry.isDirectory()
+      ? (await read(path.join(folder, entry.name))).filter(child => child.isFile()).map(child => [entry.name, child.name])
+      : entry.isFile() ? [['', entry.name]] : [];
+    for (const [subfolder, name] of children) {
+      const match = savedMatch(name);
+      if (match) files.push({subfolder, name, match, id: /_(\d{1,24})(?: \(\d+\))?\.\w+$/.exec(name)[1]});
+    }
+  }
+  return files;
+}
+
+async function listSavedIds(folder) {
+  return {ids: [...new Set((await scanSaved(folder)).map(file => file.id))]};
+}
+
+// A post with no name in it goes where most of the same account's earlier posts went:
+// at least 2 posts, and at least 80% of that account's sorted posts in one person folder.
+// Handles may end in underscores, so a file name cannot be split into handle and text exactly;
+// a file counts for an account when its name starts with "@handle_".
+function accountFolder(files, handle) {
+  const owner = '@' + String(handle || '').toLowerCase() + '_';
+  const posts = new Map();
+  for (const file of files) {
+    if (!file.subfolder || file.subfolder === multiplePeopleFolder || !file.name.toLowerCase().startsWith(owner)) continue;
+    if (!posts.has(file.subfolder)) posts.set(file.subfolder, new Set());
+    posts.get(file.subfolder).add(file.id);
+  }
+  const counts = [...posts].map(([folder, ids]) => [folder, ids.size]).sort((a, b) => b[1] - a[1]);
+  const total = counts.reduce((sum, [, count]) => sum + count, 0);
+  return counts[0] && counts[0][1] >= 2 && counts[0][1] / total >= 0.8 ? counts[0][0] : '';
+}
+
+// Tries each way of reading the account from the file name, longest first.
+function accountFromName(files, name) {
+  const head = /^@([A-Za-z0-9_]{1,32})/.exec(name)?.[1] || '';
+  for (let end = head.length; end > 0; end--) {
+    if (name[end + 1] !== '_') continue;
+    const folder = accountFolder(files, head.slice(0, end));
+    if (folder) return folder;
+  }
+  return '';
+}
+
 async function sortExisting(folder, rulesText, useIdols = true) {
   try { parsePersonRules(rulesText); }
   catch { throw new Error('invalid_rules'); }
   const result = {moved: 0, folders: {}};
-  for (const entry of await fs.readdir(folder, {withFileTypes: true})) {
-    const match = entry.isFile() && savedMatch(entry.name);
-    if (!match) continue;
-    const subfolder = personFolder({handle: match[1].slice(1), text: match[2] || ''}, rulesText, useIdols);
+  const saved = await scanSaved(folder);
+  for (const {subfolder: current, name, match} of saved) {
+    if (current) continue;
+    const subfolder = personFolder({handle: match[1].slice(1), text: match[2] || ''}, rulesText, useIdols) ||
+      accountFromName(saved, name);
     if (!subfolder) continue;
-    await moveSaved(folder, entry.name, subfolder);
+    await moveSaved(folder, name, subfolder);
     result.moved++;
     result.folders[subfolder] = (result.folders[subfolder] || 0) + 1;
   }
@@ -344,19 +396,25 @@ if (require.main === module) {
         return {ready: true};
       }
       if (request.action === 'choose-folder') return chooseFolder();
-      if (request.action === 'sort-existing' || request.action === 'move-saved') {
+      if (['sort-existing', 'move-saved', 'list-saved-ids'].includes(request.action)) {
         const base = request.folder ? await checkedFolder(request.folder) : defaultDestination;
+        if (request.action === 'list-saved-ids') return listSavedIds(base);
         return request.action === 'move-saved' ? moveSavedFiles(base, request.names, request.subfolder)
           : sortExisting(base, request.rules, request.useIdols !== false);
       }
-      let destination = request.folder ? await checkedFolder(request.folder) : defaultDestination;
-      if (request.subfolder) {
-        if (!validFolderName(request.subfolder)) throw new Error('invalid_folder');
-        destination = path.join(destination, request.subfolder);
+      const base = request.folder ? await checkedFolder(request.folder) : defaultDestination;
+      let subfolder = request.subfolder || '';
+      if (subfolder && !validFolderName(subfolder)) throw new Error('invalid_folder');
+      const handle = request.post?.handle;
+      if (!subfolder && request.byAccount && typeof handle === 'string' && /^[a-z0-9_]{1,32}$/i.test(handle)) {
+        subfolder = accountFolder(await scanSaved(base), handle);
       }
-      return !request.kind || request.kind === 'hls'
-        ? saveVideo(request, fetch, destination) : saveDirect(request, fetch, destination);
+      if (!subfolder && request.onlyKnown) throw new Error('unknown_person');
+      const destination = subfolder ? path.join(base, subfolder) : base;
+      const result = await (!request.kind || request.kind === 'hls'
+        ? saveVideo(request, fetch, destination) : saveDirect(request, fetch, destination));
+      return {...result, subfolder};
   }
 }
 
-module.exports = {saveVideo, saveDirect, rewritePlaylist, sortExisting, moveSavedFiles};
+module.exports = {saveVideo, saveDirect, rewritePlaylist, sortExisting, moveSavedFiles, listSavedIds, accountFolder, scanSaved};

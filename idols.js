@@ -5,7 +5,7 @@
 const idolGroups = [
   {group: ['블랙핑크', 'blackpink', '블핑'], members: [
     ['지수', 'jisoo', '김지수'], ['제니', 'jennie', '김제니'],
-    ['로제', 'rosé', '!rose', '박채영'], ['리사', '!lisa', 'lalisa', '라리사']]},
+    ['로제', 'rosé', '!rose', 'roseanne', '박채영'], ['리사', '!lisa', 'lalisa', '라리사']]},
   {group: ['에스파', 'aespa'], members: [
     ['카리나', 'karina', '유지민'], ['윈터', '!winter', '!김민정'],
     ['지젤', 'giselle'], ['닝닝', 'ningning']]},
@@ -18,7 +18,7 @@ const idolGroups = [
   {group: ['르세라핌', 'lesserafim', 'le sserafim'], members: [
     ['김채원', '채원', 'chaewon'], ['사쿠라', '!sakura', '미야와키 사쿠라'],
     ['허윤진', '윤진', 'yunjin'], ['카즈하', 'kazuha'], ['홍은채', '은채', 'eunchae']]},
-  {group: ['itzy', '#있지'], members: [
+  {name: 'ITZY', group: ['itzy', '#있지'], members: [
     ['예지', 'yeji', '황예지'], ['!리아', '!lia', '최지수'], ['류진', 'ryujin', '신류진'],
     ['채령', 'chaeryeong', '이채령'], ['유나', '!yuna', '신유나']]},
   {group: ['트와이스', '#twice'], members: [

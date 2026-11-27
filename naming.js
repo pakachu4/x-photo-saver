@@ -47,9 +47,13 @@ function hasTag(haystack, word) {
 
 // Members of groups the post names are checked first, with every word, and their matched words
 // are not reused for other groups. A match on a shorter word inside a longer matched word of
-// another member (채영 inside 박채영) is dropped.
-function idolFolders(haystack) {
-  const mentioned = new Set(idolList.filter(entry => entry.group.some(word => hasWord(haystack, word))));
+// another member (채영 inside 박채영) is dropped. Account names glue words together
+// (crimsonjisoo, meovvrated), so Latin words of 4+ letters also count anywhere inside the handle.
+// A post that names a group but none of its members goes to that group's folder (several groups: 여러명).
+function idolFolders(text, handle = '') {
+  const inHandle = word => word.length >= 4 && /^[a-z0-9]/.test(word) && handle.includes(word);
+  const named = word => hasWord(text, word) || inHandle(word);
+  const mentioned = new Set(idolList.filter(entry => entry.group.some(named)));
   const matches = [];
   const claimed = new Set();
   for (const pass of [true, false]) {
@@ -59,28 +63,32 @@ function idolFolders(haystack) {
         const folder = member[0].replace(/^!/, '');
         for (const raw of member) {
           const word = raw.replace(/^!/, '');
-          const found = pass ? hasWord(haystack, word)
-            : !claimed.has(word) && (raw.startsWith('!')
-              ? !strongWords.has(word) && hasTag(haystack, word) : hasWord(haystack, word));
+          const found = pass ? named(word)
+            : !claimed.has(word) && (inHandle(word) || (raw.startsWith('!')
+              ? !strongWords.has(word) && hasTag(text, word) : hasWord(text, word)));
           if (found) matches.push({folder, word});
           if (found && pass) claimed.add(word);
         }
       }
     }
   }
-  return matches.filter(match => !matches.some(other =>
+  const folders = matches.filter(match => !matches.some(other =>
     other.folder !== match.folder && other.word.length > match.word.length && other.word.includes(match.word)
   )).map(match => match.folder);
+  const groups = [...mentioned].filter(entry => entry.group.length);
+  return folders.length ? folders : groups.map(entry => entry.name || entry.group[0]);
 }
 
 function personFolder(post, rulesText = defaultPersonRules, useIdols = true) {
-  const haystack = ((post?.handle || '') + ' ' + (post?.text || '')).normalize('NFC').toLowerCase();
+  const handle = String(post?.handle || '').toLowerCase();
+  const text = String(post?.text || '').normalize('NFC').toLowerCase();
+  const haystack = handle + ' ' + text;
   const folders = new Set(parsePersonRules(rulesText)
     .filter(rule => rule.words.some(word => haystack.includes(word))).map(rule => rule.folder));
-  if (useIdols) idolFolders(haystack).forEach(folder => folders.add(folder));
+  if (useIdols) idolFolders(text, handle).forEach(folder => folders.add(folder));
   return folders.size > 1 ? multiplePeopleFolder : [...folders][0] || '';
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = {mediaBasename, defaultPersonRules, validFolderName, parsePersonRules, personFolder};
+  module.exports = {mediaBasename, defaultPersonRules, validFolderName, parsePersonRules, personFolder, multiplePeopleFolder};
 }
