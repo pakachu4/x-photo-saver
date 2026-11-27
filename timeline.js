@@ -164,7 +164,7 @@
 
   // Auto mode: walks down the page from the current position and saves each post's media once,
   // skipping posts whose files are already in the save folder.
-  const auto = {running: false, saved: 0, skipped: 0, failed: 0, reason: '', panel: null};
+  const auto = {running: false, saved: 0, skipped: 0, unknown: 0, failed: 0, onlyKnown: false, reason: '', panel: null};
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   const pause = (min, max) => sleep(min + Math.random() * (max - min));
 
@@ -192,7 +192,8 @@
       auto.panel = {text, button};
     }
     auto.panel.text.textContent = (auto.running ? '자동 저장 중' : '자동 저장 끝' + (auto.reason ? ' (' + auto.reason + ')' : '')) +
-      ' · 저장 ' + auto.saved + ' · 건너뜀 ' + auto.skipped + ' · 실패 ' + auto.failed;
+      ' · 저장 ' + auto.saved + ' · 건너뜀 ' + auto.skipped + (auto.onlyKnown ? ' · 모르는 사람 ' + auto.unknown : '') +
+      ' · 실패 ' + auto.failed;
     auto.panel.button.textContent = auto.running ? '멈춤' : '닫기';
   }
 
@@ -219,9 +220,9 @@
     return post;
   }
 
-  async function runAuto(limit) {
+  async function runAuto(limit, onlyKnown) {
     if (auto.running) return;
-    Object.assign(auto, {running: true, saved: 0, skipped: 0, failed: 0, reason: ''});
+    Object.assign(auto, {running: true, saved: 0, skipped: 0, unknown: 0, failed: 0, onlyKnown, reason: ''});
     showAuto();
     let savedIds;
     try {
@@ -274,9 +275,10 @@
         continue;
       }
       try {
-        const result = await chrome.runtime.sendMessage({type: 'save-post-media', id, media: post.media, post: post.naming});
+        const result = await chrome.runtime.sendMessage({type: 'save-post-media', id, media: post.media, post: post.naming, onlyKnown});
         if (result?.saved) savedIds.add(id);
-        if (result?.saved && !result.failed.length && !post.streaming) auto.saved++;
+        if (result?.skipped) auto.unknown++;
+        else if (result?.saved && !result.failed.length && !post.streaming) auto.saved++;
         else auto.failed++;
       } catch (error) {
         auto.failed++;
@@ -297,13 +299,14 @@
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (sender.id !== chrome.runtime.id || sender.tab) return;
     if (message?.type === 'auto-start' && Number.isInteger(message.limit) && message.limit >= 1 && message.limit <= 1000) {
-      runAuto(message.limit);
+      runAuto(message.limit, message.onlyKnown === true);
     } else if (message?.type === 'auto-stop') {
       stopAuto('직접 멈춤');
     } else if (message?.type !== 'auto-status') {
       return;
     }
-    respond({running: auto.running, saved: auto.saved, skipped: auto.skipped, failed: auto.failed, reason: auto.reason});
+    respond({running: auto.running, saved: auto.saved, skipped: auto.skipped, unknown: auto.unknown,
+      onlyKnown: auto.onlyKnown, failed: auto.failed, reason: auto.reason});
   });
 
   let frame = 0;

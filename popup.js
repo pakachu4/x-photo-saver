@@ -82,7 +82,8 @@ async function setupAuto() {
     toggle.textContent = running ? '자동 저장 멈춤' : '자동 저장 시작';
     if (running || state?.reason) {
       autoStatus.textContent = (running ? '진행 중' : '끝: ' + state.reason) +
-        ' · 저장 ' + state.saved + ' · 건너뜀 ' + state.skipped + ' · 실패 ' + state.failed;
+        ' · 저장 ' + state.saved + ' · 건너뜀 ' + state.skipped +
+        (state.onlyKnown ? ' · 모르는 사람 ' + state.unknown : '') + ' · 실패 ' + state.failed;
     }
   };
   const send = async message => {
@@ -106,7 +107,8 @@ async function setupAuto() {
       autoStatus.textContent = '1부터 1000 사이의 숫자로 적어 주세요.';
       return;
     }
-    if (await send({type: 'auto-start', limit: count})) window.close();
+    const onlyKnown = document.querySelector('#auto-known').checked;
+    if (await send({type: 'auto-start', limit: count, onlyKnown})) window.close();
   };
 }
 setupAuto();

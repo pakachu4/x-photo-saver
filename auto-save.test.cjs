@@ -169,3 +169,33 @@ test('the post button says already saved, and saves again only on a second click
   await click();
   assert.deepEqual(saves, ['7']);
 });
+
+test('with only known people, unidentified posts are counted and not saved', async () => {
+  const articles = fakePage([{id: '1', media: true}, {id: '2', media: true}]);
+  let listener;
+  const sent = [];
+  const context = vm.createContext({
+    location: {pathname: '/home', origin: 'https://x.com'}, innerHeight: 800, Math, Promise, Set, Date, Array, Number,
+    setTimeout: fn => setImmediate(fn), requestAnimationFrame: () => 0,
+    PerformanceObserver: class { observe() {} }, MutationObserver: class { observe() {} },
+    window: {scrollBy() {}},
+    document: {body: {append() {}}, querySelectorAll: () => articles,
+      createElement: () => ({setAttribute() {}, addEventListener() {}, append() {}, after() {}, remove() {}})},
+    extractPostMedia: id => ({id, streaming: false, naming: {}, media: [{index: 1, kind: 'photo'}]}),
+    chrome: {runtime: {id: 'ext', onMessage: {addListener: fn => { listener = fn; }},
+      sendMessage: async message => {
+        if (message.type === 'list-saved-ids') return {ids: []};
+        sent.push(message);
+        return message.id === '1' ? {saved: 0, failed: [], skipped: true} : {saved: 1, failed: []};
+      }}}
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'timeline.js'), 'utf8'), context);
+  let state;
+  listener({type: 'auto-start', limit: 10, onlyKnown: true}, {id: 'ext'}, value => { state = value; });
+  for (let i = 0; i < 200 && state.running; i++) {
+    await new Promise(resolve => setImmediate(resolve));
+    listener({type: 'auto-status'}, {id: 'ext'}, value => { state = value; });
+  }
+  assert.ok(sent.every(message => message.onlyKnown === true));
+  assert.deepEqual({saved: state.saved, unknown: state.unknown, failed: state.failed}, {saved: 1, unknown: 1, failed: 0});
+});

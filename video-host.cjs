@@ -409,6 +409,7 @@ if (require.main === module) {
       if (!subfolder && request.byAccount && typeof handle === 'string' && /^[a-z0-9_]{1,32}$/i.test(handle)) {
         subfolder = accountFolder(await scanSaved(base), handle);
       }
+      if (!subfolder && request.onlyKnown) throw new Error('unknown_person');
       const destination = subfolder ? path.join(base, subfolder) : base;
       const result = await (!request.kind || request.kind === 'hls'
         ? saveVideo(request, fetch, destination) : saveDirect(request, fetch, destination));
